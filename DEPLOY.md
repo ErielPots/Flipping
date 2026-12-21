@@ -52,3 +52,14 @@ Pega la clave cuando la pida. La clave queda en Cloudflare, nunca en el repo.
 - Para volver a publicar después de un cambio: `npm run deploy`.
 - Para ver errores en vivo: `npx wrangler tail control-de-obra`.
 - **La app no tiene login**: cualquiera con el link ve y edita los datos de la obra.
+
+## Publicar solo, con cada cambio en `main`
+
+En el panel de Cloudflare: **Workers & Pages → control-de-obra → Settings → Builds → Connect**.
+
+- Repositorio: `ErielPots/Flipping`, rama `main`
+- Build command: `npm run build`
+- Deploy command: `npx wrangler deploy -c dist/server/wrangler.json`
+- Builds de otras ramas: desactivados
+
+La versión de Node sale de `.node-version`.
