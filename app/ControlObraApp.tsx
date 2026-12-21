@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, Fragment, ReactNode, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { FormEvent, Fragment, ReactNode, useEffect, useMemo, useState } from "react";
 import { ActionPreview, AssistantAction, AssistantChat } from "./AssistantChat";
 
 type Currency = "ARS" | "USD";
@@ -313,60 +313,6 @@ const iconPaths: Record<IconName, ReactNode> = {
   investors: <><circle cx="9" cy="8" r="3.5" /><path d="M2.5 20c.8-3.5 3.4-5.5 6.5-5.5s5.7 2 6.5 5.5" /><circle cx="17" cy="9" r="2.5" /><path d="M16.5 14.5c2.4.2 4.2 1.9 5 5" /></>,
 };
 
-// Cuadro tipo "mapa de calor" de acciones: rectángulos con área proporcional a cada valor (algoritmo squarified).
-type TreeRect = { x: number; y: number; w: number; h: number };
-const treemapBox: TreeRect = { x: 0, y: 0, w: 150, h: 100 };
-const treemapBoxNarrow: TreeRect = { x: 0, y: 0, w: 100, h: 130 };
-const narrowQuery = "(max-width: 620px)";
-const subscribeNarrow = (callback: () => void) => {
-  const query = window.matchMedia(narrowQuery);
-  query.addEventListener("change", callback);
-  return () => query.removeEventListener("change", callback);
-};
-function squarify(values: number[], box: TreeRect): TreeRect[] {
-  const total = values.reduce((sum, value) => sum + value, 0);
-  if (total <= 0) return values.map(() => ({ ...box, w: 0, h: 0 }));
-  const areas = values.map((value) => (value / total) * box.w * box.h);
-  const rects: TreeRect[] = [];
-  let rest = { ...box };
-  let index = 0;
-  while (index < areas.length) {
-    const side = Math.min(rest.w, rest.h);
-    const worst = (row: number[]) => {
-      const sum = row.reduce((acc, value) => acc + value, 0);
-      return Math.max((side * side * Math.max(...row)) / (sum * sum), (sum * sum) / (side * side * Math.min(...row)));
-    };
-    const row = [areas[index]];
-    let next = index + 1;
-    while (next < areas.length && worst([...row, areas[next]]) <= worst(row)) row.push(areas[next++]);
-    const rowSum = row.reduce((acc, value) => acc + value, 0);
-    if (rest.w >= rest.h) {
-      const width = rowSum / rest.h;
-      let y = rest.y;
-      row.forEach((area) => { rects.push({ x: rest.x, y, w: width, h: area / width }); y += area / width; });
-      rest = { x: rest.x + width, y: rest.y, w: rest.w - width, h: rest.h };
-    } else {
-      const height = rowSum / rest.w;
-      let x = rest.x;
-      row.forEach((area) => { rects.push({ x, y: rest.y, w: area / height, h: height }); x += area / height; });
-      rest = { x: rest.x, y: rest.y + height, w: rest.w, h: rest.h - height };
-    }
-    index = next;
-  }
-  return rects;
-}
-
-// Texto blanco u oscuro, el que contraste más con el color de fondo.
-function readableTextOn(hex: string) {
-  const value = parseInt(hex.slice(1), 16);
-  const [r, g, b] = [(value >> 16) & 255, (value >> 8) & 255, value & 255].map((channel) => {
-    const c = channel / 255;
-    return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
-  });
-  const luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  return 1.05 / (luminance + 0.05) >= (luminance + 0.05) / 0.063 ? "#ffffff" : "#1c1f1e";
-}
-
 function NavIcon({ name }: { name: IconName }) {
   return <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{iconPaths[name]}</svg>;
 }
@@ -390,9 +336,10 @@ type ChartSlice = { key: string; label: string; value: number; color: string };
 type ChartCenter = { label: string; value: string; note?: string; tone?: "danger" };
 
 // Anillo con segmentos (montos en pesos). Al pasar el mouse o tocar un segmento o una fila
-// de la leyenda, se resalta y el centro muestra su monto.
-function RingChart({ slices, scale, center, legendExtra, ariaLabel, stacked = false }: { slices: ChartSlice[]; scale: number; center: ChartCenter; legendExtra?: ReactNode; ariaLabel: string; stacked?: boolean }) {
+// de la leyenda, se resalta y el centro muestra su monto. Con onSelect, tocar abre el detalle.
+function RingChart({ slices, scale, center, legendExtra, ariaLabel, stacked = false, onSelect }: { slices: ChartSlice[]; scale: number; center: ChartCenter; legendExtra?: ReactNode; ariaLabel: string; stacked?: boolean; onSelect?: (key: string) => void }) {
   const [hovered, setHovered] = useState("");
+  const select = onSelect ?? setHovered;
   const radius = 80;
   const circumference = 2 * Math.PI * radius;
   const visible = slices.filter((slice) => slice.value > 0.5);
@@ -415,7 +362,7 @@ function RingChart({ slices, scale, center, legendExtra, ariaLabel, stacked = fa
           strokeDasharray={`${length} ${circumference}`} strokeDashoffset={-offset}
           transform="rotate(-90 100 100)"
           onMouseEnter={() => setHovered(slice.key)}
-          onClick={() => setHovered(slice.key)}
+          onClick={() => select(slice.key)}
         />)}
       </svg>
       <div className={`ring-center ${!active && center.tone === "danger" ? "danger" : ""}`}>
@@ -424,10 +371,10 @@ function RingChart({ slices, scale, center, legendExtra, ariaLabel, stacked = fa
     </div>
     <ul className="ring-legend">
       {slices.map((slice) => <li key={slice.key} className={hovered === slice.key ? "active" : ""} onMouseEnter={() => setHovered(slice.key)} onMouseLeave={() => setHovered("")}>
-        <button type="button" onClick={() => setHovered(slice.key)}>
+        <button type="button" onClick={() => select(slice.key)}>
           <i style={{ background: slice.color }} />
           <span>{slice.label}</span>
-          <b>{money(slice.value, "ARS")}</b>
+          <b>{money(slice.value, "ARS")}{onSelect && <em aria-hidden="true">›</em>}</b>
         </button>
       </li>)}
       {legendExtra}
@@ -478,8 +425,6 @@ export function ControlObraApp() {
   const [selectedBudgetId, setSelectedBudgetId] = useState<string>("");
   const [selectedBudgetItemId, setSelectedBudgetItemId] = useState<string>("");
   const [budgetCategoryId, setBudgetCategoryId] = useState<string>("");
-  // En el celular el cuadro de rubros es más alto que ancho.
-  const narrowScreen = useSyncExternalStore(subscribeNarrow, () => window.matchMedia(narrowQuery).matches, () => false);
   const [selectedInvestorId, setSelectedInvestorId] = useState<string>("");
   const [selectedContributionId, setSelectedContributionId] = useState<string>("");
   const [expandedInvestorId, setExpandedInvestorId] = useState<string>("");
@@ -588,12 +533,14 @@ export function ControlObraApp() {
   const budgetTotalArs = budgetItems.reduce((sum, item) => sum + budgetItemArs(item), 0);
   // Cada categoría tiene un color fijo (orden del catálogo entre las que tienen datos), igual en todos los gráficos.
   const usedCategoryIds = data.categories.map((item) => item.id).filter((id) => budgetItems.some((item) => item.categoryId === id));
-  const categorySlices = (entries: Array<[string, number]>): ChartSlice[] => {
+  // Los rubros que no entran en la paleta se juntan en "Otras", salvo que haya que poder tocar cada uno.
+  const categorySlices = (entries: Array<[string, number]>, groupRest = true): ChartSlice[] => {
     const sums = new Map<string, number>();
     entries.forEach(([id, value]) => sums.set(id, (sums.get(id) ?? 0) + value));
     const named = usedCategoryIds.filter((id, index) => sums.has(id) && index < categoryColors.length);
     const slices = named.map((id) => ({ key: id, label: categoryName(id), value: sums.get(id) ?? 0, color: categoryColors[usedCategoryIds.indexOf(id)] }));
     const restIds = [...sums.keys()].filter((id) => !named.includes(id));
+    if (!groupRest) return [...slices, ...restIds.map((id) => ({ key: id, label: categoryName(id), value: sums.get(id) ?? 0, color: otherColor }))];
     if (restIds.length) slices.push({ key: "other", label: restIds.length === 1 ? categoryName(restIds[0]) : `Otras (${restIds.length})`, value: restIds.reduce((sum, id) => sum + (sums.get(id) ?? 0), 0), color: otherColor });
     return slices;
   };
@@ -910,15 +857,13 @@ export function ControlObraApp() {
     const addItem = () => { setSelectedBudgetItemId(""); setModal("budgetItem"); };
     const typedTotal = budgetItems.filter((item) => typeColors[item.subcategoryId]).reduce((sum, item) => sum + budgetItemArs(item), 0);
     const untypedTotal = budgetTotalArs - typedTotal;
-    const sums = new Map<string, { total: number; paid: number }>();
-    budgetItems.forEach((item) => {
-      const current = sums.get(item.categoryId) ?? { total: 0, paid: 0 };
-      sums.set(item.categoryId, { total: current.total + budgetItemArs(item), paid: current.paid + paidArsFor(item) });
-    });
-    const tiles = [...sums.entries()].sort((a, b) => b[1].total - a[1].total);
-    const box = narrowScreen ? treemapBoxNarrow : treemapBox;
-    const rects = squarify(tiles.map(([, value]) => value.total), box);
-    const openCategory = (id: string) => { setBudgetCategoryId(id); setExpandedLineId(""); window.scrollTo({ top: 0 }); };
+    // Si el rubro tiene una sola línea, se abre directo con las opciones de editar y eliminar.
+    const openCategory = (id: string) => {
+      const items = budgetItems.filter((item) => item.categoryId === id);
+      setBudgetCategoryId(id);
+      setExpandedLineId(items.length === 1 ? items[0].id : "");
+      window.scrollTo({ top: 0 });
+    };
     return <div className="page-content">
       <SimpleHeading title="Presupuesto" action="Agregar al presupuesto" onAction={addItem} />
       {budgetItems.length === 0 ? <EmptyState title="Todavía no cargaste el presupuesto" copy="Anotá lo que pensás gastar en cada rubro (contratista, electricista…) y si es mano de obra, materiales, las dos cosas juntas o adicionales." action="Agregar al presupuesto" onAction={addItem} /> : <>
@@ -929,8 +874,8 @@ export function ControlObraApp() {
         {budgetCategoryId ? renderBudgetCategory(budgetCategoryId) : <>
           <section className="home-charts">
             <article className="panel chart-panel">
-              <div className="panel-head"><div><h2>Por rubro</h2></div></div>
-              <RingChart ariaLabel="Presupuesto por rubro" slices={categorySlices(budgetItems.map((item) => [item.categoryId, budgetItemArs(item)]))} scale={budgetTotalArs} center={{ label: "Total", value: money(budgetTotalArs, "ARS") }} />
+              <div className="panel-head"><div><h2>Por rubro</h2><p>Tocá un rubro para ver, editar o eliminar.</p></div></div>
+              <RingChart ariaLabel="Presupuesto por rubro" onSelect={openCategory} slices={categorySlices(budgetItems.map((item) => [item.categoryId, budgetItemArs(item)]), false)} scale={budgetTotalArs} center={{ label: "Total", value: money(budgetTotalArs, "ARS") }} />
             </article>
             <article className="panel chart-panel">
               <div className="panel-head"><div><h2>Por tipo</h2></div></div>
@@ -938,23 +883,7 @@ export function ControlObraApp() {
                 legendExtra={untypedTotal > 0.5 ? <li className="legend-note">{money(untypedTotal, "ARS")} todavía no tienen tipo: elegíselo desde el detalle del rubro.</li> : undefined} />
             </article>
           </section>
-          <section className="budget-items">
-            <h2>Detalle por rubro</h2>
-            <div className="treemap">{tiles.map(([id, value], index) => {
-              const rect = rects[index];
-              const color = categoryColor(id);
-              const size = rect.w / box.w < 0.11 || rect.h / box.h < 0.13 ? "tiny" : rect.w / box.w < 0.22 || rect.h / box.h < 0.22 ? "small" : "";
-              const paidPercent = value.total ? Math.round((value.paid / value.total) * 100) : 0;
-              return <button type="button" key={id} className={`treemap-tile ${size}`} onClick={() => openCategory(id)}
-                title={`${categoryName(id)}: ${money(value.total, "ARS")} · pagado ${paidPercent}%`}
-                style={{ left: `${(rect.x / box.w) * 100}%`, top: `${(rect.y / box.h) * 100}%`, width: `${(rect.w / box.w) * 100}%`, height: `${(rect.h / box.h) * 100}%`, background: color, color: readableTextOn(color) }}>
-                <b>{categoryName(id)}</b>
-                <span>{money(value.total, "ARS")}</span>
-                <small>Pagado {paidPercent}%</small>
-              </button>;
-            })}</div>
-            <div className="expenses-footer"><button className="text-button" onClick={() => setView("categories")}>Administrar categorías</button></div>
-          </section>
+          <div className="expenses-footer"><button className="text-button" onClick={() => setView("categories")}>Administrar categorías</button></div>
         </>}
       </>}
 
