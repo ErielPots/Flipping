@@ -19,6 +19,7 @@ const INITIAL_STATE = {
   subcategories: [
     { id: "sub-mano-obra", name: "Mano de obra", archived: false },
     { id: "sub-materiales", name: "Materiales", archived: false },
+    { id: "sub-mano-obra-materiales", name: "Mano de obra y materiales", archived: false },
     { id: "sub-adicionales", name: "Adicionales", archived: false },
   ],
   expenses: [],

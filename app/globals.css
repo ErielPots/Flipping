@@ -452,6 +452,7 @@ button.investor-row:hover { background: var(--soft); }
 .currency-toggle button.currency-usd.active { background: var(--green); color: white; }
 .choice-toggle { display: flex; flex-wrap: wrap; gap: 3px; padding: 3px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--soft); }
 .choice-toggle button { flex: 1 1 0; min-width: max-content; min-height: 38px; padding: 0 12px; border: 0; border-radius: 7px; background: transparent; color: var(--muted); font-size: 15px; font-weight: 500; }
+.choice-toggle.types button { flex-basis: 40%; }
 .choice-toggle button:hover { color: var(--ink); }
 .choice-toggle button.active { background: var(--accent); color: white; font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.18); }
 .choice-toggle button.active:hover { color: white; }

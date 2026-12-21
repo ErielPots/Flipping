@@ -1,12 +1,12 @@
-import { env } from "cloudflare:workers";
+import { groqApiKey, groqErrorMessage, missingKeyError } from "../groq";
 
 // Pasa un audio grabado en el celular a texto con Whisper (Groq).
 const GROQ_TRANSCRIBE_URL = "https://api.groq.com/openai/v1/audio/transcriptions";
 
 export async function POST(request: Request) {
-  const apiKey = (env as unknown as { GROQ_API_KEY?: string }).GROQ_API_KEY;
+  const apiKey = groqApiKey();
   if (!apiKey) {
-    return Response.json({ error: "Falta configurar la clave GROQ_API_KEY en el servidor." }, { status: 500 });
+    return Response.json({ error: missingKeyError }, { status: 500 });
   }
 
   try {
@@ -29,9 +29,8 @@ export async function POST(request: Request) {
     if (response.status === 403) response = await transcribe("whisper-large-v3");
     if (!response.ok) {
       const detail = await response.text();
-      const blocked = detail.includes("model_permission_blocked");
       return Response.json({
-        error: blocked ? "El modelo de audio está bloqueado en la cuenta de Groq. Hay que habilitarlo en console.groq.com → Settings → Limits." : `Groq respondió ${response.status}.`,
+        error: groqErrorMessage(response.status, detail),
         detail: detail.slice(0, 500),
       }, { status: 502 });
     }

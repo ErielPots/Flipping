@@ -21,6 +21,9 @@ const localBindingConfig = {
   // `npm run deploy` no hay terminal interactiva donde preguntarlo.
   ...(deployConfig.accountId ? { account_id: deployConfig.accountId } : {}),
   main: "./worker/index.ts",
+  // Sin esto cada deploy borra las variables de texto cargadas desde el panel
+  // de Cloudflare (los secretos se conservan siempre).
+  keep_vars: true,
   compatibility_flags: ["nodejs_compat"],
   assets: { binding: "ASSETS" },
   d1_databases: d1

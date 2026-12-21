@@ -112,6 +112,7 @@ const emptyInvestmentPlan: InvestmentPlan = {
 const defaultSubcategories: Subcategory[] = [
   { id: "sub-mano-obra", name: "Mano de obra", archived: false },
   { id: "sub-materiales", name: "Materiales", archived: false },
+  { id: "sub-mano-obra-materiales", name: "Mano de obra y materiales", archived: false },
   { id: "sub-adicionales", name: "Adicionales", archived: false },
 ];
 
@@ -181,7 +182,12 @@ function normalizeState(candidate: AppState | undefined): AppState {
   };
   // "Ventanas" pasó a llamarse "Aberturas" (solo si no se le había puesto otro nombre a mano).
   const renamedCategories = candidate.categories.map((item) => item.id === "cat-ventanas" && item.name === "Ventanas" ? { ...item, name: "Aberturas" } : item);
-  if ((candidate.catalogVersion ?? 0) >= 2) return { ...candidate, categories: renamedCategories, ...investmentState };
+  // Los tipos que se agregaron después de guardar los datos se suman acá, en el orden de siempre.
+  const currentSubcategories = [
+    ...defaultSubcategories.map((item) => candidate.subcategories.find((saved) => saved.id === item.id) ?? item),
+    ...candidate.subcategories.filter((item) => !defaultSubcategoryIds.has(item.id)),
+  ];
+  if ((candidate.catalogVersion ?? 0) >= 2) return { ...candidate, categories: renamedCategories, subcategories: currentSubcategories, ...investmentState };
 
   const referencedCategories = new Set([
     ...candidate.expenses.map((item) => item.categoryId),
@@ -375,8 +381,8 @@ const nav: Array<{ id: View; label: string; icon: IconName }> = [
 // Colores de categoría validados para daltonismo (ver skill dataviz); "Otros" va siempre en gris.
 // Tonos suaves (saturación OKLCH ~0.11); el orden está validado para daltonismo entre vecinos.
 const categoryColors = ["#2f6ca6", "#ca748f", "#d2ab57", "#009589", "#68549c", "#d58a55", "#9a463a", "#609754"];
-// Tipos (mano de obra / materiales / adicionales): tonos del color de la app, para no confundirse con las categorías.
-const typeColors: Record<string, string> = { "sub-mano-obra": "#10556c", "sub-materiales": "#3a8fae", "sub-adicionales": "#8cc3d6" };
+// Tipos (mano de obra / materiales / los dos juntos / adicionales): tonos del color de la app, para no confundirse con las categorías.
+const typeColors: Record<string, string> = { "sub-mano-obra": "#10556c", "sub-materiales": "#3a8fae", "sub-mano-obra-materiales": "#2f9c84", "sub-adicionales": "#8cc3d6" };
 const otherColor = "#6b6a66";
 const trackColor = "#ecebe7";
 
@@ -915,7 +921,7 @@ export function ControlObraApp() {
     const openCategory = (id: string) => { setBudgetCategoryId(id); setExpandedLineId(""); window.scrollTo({ top: 0 }); };
     return <div className="page-content">
       <SimpleHeading title="Presupuesto" action="Agregar al presupuesto" onAction={addItem} />
-      {budgetItems.length === 0 ? <EmptyState title="Todavía no cargaste el presupuesto" copy="Anotá lo que pensás gastar en cada rubro (contratista, electricista…) y si es mano de obra, materiales o adicionales." action="Agregar al presupuesto" onAction={addItem} /> : <>
+      {budgetItems.length === 0 ? <EmptyState title="Todavía no cargaste el presupuesto" copy="Anotá lo que pensás gastar en cada rubro (contratista, electricista…) y si es mano de obra, materiales, las dos cosas juntas o adicionales." action="Agregar al presupuesto" onAction={addItem} /> : <>
         <section className="budget-total">
           <strong>{money(budgetTotalArs, "ARS")}</strong>
           <small>Pagado hasta hoy: {money(totals.paidArs, "ARS")} ({Math.round(totals.paidPercent)}%) · falta pagar {money(totals.remainingArs, "ARS")}</small>
@@ -1130,7 +1136,7 @@ export function ControlObraApp() {
   };
 
   // ---------- Asistente: describe y aplica lo que propone el chat ----------
-  const assistantTypeIds: Record<string, string> = { mano_de_obra: "sub-mano-obra", materiales: "sub-materiales", adicionales: "sub-adicionales" };
+  const assistantTypeIds: Record<string, string> = { mano_de_obra: "sub-mano-obra", materiales: "sub-materiales", mano_de_obra_y_materiales: "sub-mano-obra-materiales", adicionales: "sub-adicionales" };
   const normalizeName = (value: string) => value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim().toLowerCase();
   const findCategoryByName = (list: Category[], name?: string) => name ? list.find((item) => !item.archived && normalizeName(item.name) === normalizeName(name)) : undefined;
   const actionDate = (value?: string) => value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : today();
@@ -1184,7 +1190,7 @@ export function ControlObraApp() {
         const currency: Currency = action.moneda === "USD" ? "USD" : "ARS";
         return {
           text: `Agregar al presupuesto: ${category?.name ?? action.rubro ?? "?"} · ${typeId ? subcategoryName(typeId) : "?"} — ${money(amount, currency)}${action.descripcion ? ` (${action.descripcion})` : ""}${!category && action.rubro ? " · rubro nuevo" : ""}`,
-          problem: !action.rubro ? "Falta el rubro." : !typeId ? "Falta si es mano de obra, materiales o adicionales." : !(amount > 0) ? "Falta el monto." : undefined,
+          problem: !action.rubro ? "Falta el rubro." : !typeId ? "Falta si es mano de obra, materiales, las dos cosas juntas o adicionales." : !(amount > 0) ? "Falta el monto." : undefined,
         };
       }
       case "registrar_pago": {
@@ -1358,14 +1364,14 @@ function SubcategorySelect({ categoryId, value, setValue, categories, subcategor
   </select></label>;
 }
 
-// Mano de obra / Materiales / Adicionales siempre disponibles, más las subcategorías propias de la categoría.
-// Todo lo presupuestado es Mano de obra, Materiales o Adicionales.
+// Mano de obra / Materiales / Mano de obra y materiales / Adicionales siempre disponibles, más las subcategorías propias de la categoría.
+// Todo lo presupuestado es Mano de obra, Materiales, las dos cosas juntas o Adicionales.
 const typeOptions = (subcategories: Subcategory[]) => subcategories.filter((item) => !item.archived && defaultSubcategoryIds.has(item.id));
 
 function SubcategoryOptions({ options, value, setValue, error = false }: { options: Subcategory[]; value: string; setValue: (value: string) => void; error?: boolean }) {
-  return <div className="field span-2"><span>Tipo</span><div className={`choice-toggle ${error ? "invalid" : ""}`} role="radiogroup" aria-label="Tipo">
+  return <div className="field span-2"><span>Tipo</span><div className={`choice-toggle types ${error ? "invalid" : ""}`} role="radiogroup" aria-label="Tipo">
     {options.map((item) => <button type="button" role="radio" aria-checked={value === item.id} key={item.id} className={value === item.id ? "active" : ""} onClick={() => setValue(item.id)}>{item.name}</button>)}
-  </div>{error && <small className="field-error">Elegí si es mano de obra, materiales o adicionales.</small>}</div>;
+  </div>{error && <small className="field-error">Elegí si es mano de obra, materiales, las dos cosas juntas o adicionales.</small>}</div>;
 }
 
 // Rubro con botones de colores (igual que al registrar un pago).
@@ -1484,7 +1490,7 @@ function PaymentModal({ lines, rateFor, initialLineId, remainingFor, categoryNam
   const line = pending.find((item) => item.id === lineId);
   const categoryIds = [...new Set(pending.map((item) => item.categoryId))].sort((a, b) => categoryName(a).localeCompare(categoryName(b), "es"));
   const inCategory = pending.filter((item) => item.categoryId === categoryId);
-  const typeOrder = (id: string) => { const index = ["sub-mano-obra", "sub-materiales", "sub-adicionales"].indexOf(id); return index < 0 ? 99 : index; };
+  const typeOrder = (id: string) => { const index = Object.keys(typeColors).indexOf(id); return index < 0 ? 99 : index; };
   const typeIds = [...new Set(inCategory.map((item) => item.subcategoryId))].sort((a, b) => typeOrder(a) - typeOrder(b));
   const lineLabel = (item: BudgetItem) => item.description || subcategoryName(item.subcategoryId) || "Sin descripción";
 

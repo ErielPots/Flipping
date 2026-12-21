@@ -5,7 +5,7 @@ import { FormEvent, KeyboardEvent, useEffect, useRef, useState } from "react";
 export type AssistantAction = {
   tipo: string;
   rubro?: string;
-  tipo_gasto?: "mano_de_obra" | "materiales" | "adicionales";
+  tipo_gasto?: "mano_de_obra" | "materiales" | "mano_de_obra_y_materiales" | "adicionales";
   descripcion?: string;
   monto?: number;
   moneda?: "ARS" | "USD";

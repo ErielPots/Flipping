@@ -1,4 +1,5 @@
 import { env } from "cloudflare:workers";
+import { groqApiKey, groqErrorMessage, missingKeyError } from "../groq";
 
 // Asistente de carga: entiende lo que escribe el usuario y propone acciones
 // (la app las muestra y las aplica solo si el usuario confirma).
@@ -34,7 +35,7 @@ const responderTool = {
             properties: {
               tipo: { type: "string", enum: ACTION_TYPES },
               rubro: { type: "string", description: "Nombre del rubro/categoría (agregar_presupuesto). Usá uno existente si coincide." },
-              tipo_gasto: { type: "string", enum: ["mano_de_obra", "materiales", "adicionales"], description: "Obligatorio en agregar_presupuesto." },
+              tipo_gasto: { type: "string", enum: ["mano_de_obra", "materiales", "mano_de_obra_y_materiales", "adicionales"], description: "Obligatorio en agregar_presupuesto. mano_de_obra_y_materiales es un solo monto que incluye las dos cosas." },
               descripcion: { type: "string" },
               monto: { type: "number", description: "Monto numérico sin separadores. En registrar_pago, omitilo para pagar todo lo que falta." },
               moneda: { type: "string", enum: ["ARS", "USD"] },
@@ -70,7 +71,7 @@ Reglas de las acciones:
 - Montos: "300 lucas" o "300 mil" = 300000; "1 palo" o "un millón" = 1000000; "1,5 M" = 1500000. Usá números sin puntos.
 - Moneda por defecto: pesos (ARS) para presupuesto y pagos; dólares (USD) para propiedad, venta, remodelación proyectada, plata propia e inversores. Si el usuario dice "dólares", "USD" o "verdes", usá USD.
 - Fechas: si el usuario menciona un día ("ayer", "el lunes", "el 15"), SIEMPRE completá "fecha" en AAAA-MM-DD calculándola desde los campos "hoy", "dia_de_la_semana" y "ayer" del contexto. Si no menciona ningún día, dejá "fecha" vacía (se usa hoy).
-- agregar_presupuesto necesita rubro, tipo_gasto (mano_de_obra, materiales o adicionales) y monto. Si no queda claro el tipo, preguntá.
+- agregar_presupuesto necesita rubro, tipo_gasto (mano_de_obra, materiales, mano_de_obra_y_materiales o adicionales) y monto. Si el monto incluye mano de obra y materiales juntos, usá mano_de_obra_y_materiales en una sola acción; si da un monto para cada cosa, proponé dos acciones. Si no queda claro el tipo, preguntá.
 - registrar_pago necesita linea_id de una línea del presupuesto con "con_saldo": true. NUNCA elijas una que ya está pagada (con_saldo: false). Buscá entre las líneas con saldo del rubro que nombra el usuario (y del tipo, si lo dice): si hay una sola, usala aunque no diga el tipo; si hay varias, preguntá cuál listándolas una por renglón con su "nombre" y lo que falta (nunca muestres el id); si no hay ninguna, avisale que ese rubro no tiene nada pendiente. Si no dice monto, se paga todo lo que falta (no mandes monto).
 - actualizar_propiedad: monto = valor de la propiedad en USD sin comisiones; comisiones_pct y fecha (de compra) opcionales.
 - actualizar_venta: monto = precio de venta estimado en USD; fecha estimada opcional.
@@ -104,10 +105,10 @@ async function callGroq(apiKey: string, body: Record<string, unknown>, retry = t
 }
 
 export async function POST(request: Request) {
-  const apiKey = (env as unknown as { GROQ_API_KEY?: string }).GROQ_API_KEY;
+  const apiKey = groqApiKey();
   const model = (env as unknown as { GROQ_MODEL?: string }).GROQ_MODEL || DEFAULT_MODEL;
   if (!apiKey) {
-    return Response.json({ error: "Falta configurar la clave GROQ_API_KEY en el servidor." }, { status: 500 });
+    return Response.json({ error: missingKeyError }, { status: 500 });
   }
 
   try {
@@ -129,12 +130,9 @@ export async function POST(request: Request) {
     if (response.status === 400 && (await response.clone().text()).includes("tool_use_failed")) {
       response = await callGroq(apiKey, { ...body, tool_choice: "auto" });
     }
-    if (response.status === 429) {
-      return Response.json({ error: "El asistente está con mucho uso en este momento. Probá de nuevo en unos segundos." }, { status: 429 });
-    }
     if (!response.ok) {
       const detail = await response.text();
-      return Response.json({ error: `Groq respondió ${response.status}.`, detail: detail.slice(0, 500) }, { status: 502 });
+      return Response.json({ error: groqErrorMessage(response.status, detail), detail: detail.slice(0, 500) }, { status: 502 });
     }
 
     const result = (await response.json()) as {
