@@ -1,6 +1,6 @@
 "use client";
 
-import { FormEvent, Fragment, ReactNode, useEffect, useMemo, useState } from "react";
+import { FormEvent, Fragment, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { ActionPreview, AssistantAction, AssistantChat } from "./AssistantChat";
 
 type Currency = "ARS" | "USD";
@@ -96,7 +96,8 @@ type AppState = {
   exchangeRateHistory?: ExchangeRateRecord[];
 };
 type View = "home" | "payments" | "progress" | "budgets" | "categories" | "investors";
-type ModalName = "expense" | "payment" | "progress" | "budget" | "budgetItem" | "offer" | "rate" | "investor" | "contribution" | "investmentPlan" | null;
+type LoadKind = "payment" | "budget";
+type ModalName = "expense" | "load" | "progress" | "budget" | "budgetItem" | "offer" | "rate" | "investor" | "contribution" | "investmentPlan" | null;
 
 const emptyInvestmentPlan: InvestmentPlan = {
   propertyValueUsd: 0,
@@ -285,7 +286,7 @@ const linkedSubcategories = (categoryId: string, categories: Category[], subcate
   return subcategories.filter((item) => !item.archived && category.subcategoryIds?.includes(item.id));
 };
 
-function FormattedAmountInput({ value, setValue, ariaLabel, placeholder = "0", required = false, invalid = false }: { value: string; setValue: (value: string) => void; ariaLabel?: string; placeholder?: string; required?: boolean; invalid?: boolean }) {
+function FormattedAmountInput({ value, setValue, ariaLabel, placeholder = "0", required = false, invalid = false, selectOnFocus = false }: { value: string; setValue: (value: string) => void; ariaLabel?: string; placeholder?: string; required?: boolean; invalid?: boolean; selectOnFocus?: boolean }) {
   return <input
     aria-label={ariaLabel}
     aria-invalid={invalid || undefined}
@@ -294,6 +295,7 @@ function FormattedAmountInput({ value, setValue, ariaLabel, placeholder = "0", r
     inputMode="decimal"
     value={formatEditableAmount(value)}
     onChange={(event) => setValue(parseEditableAmount(event.target.value))}
+    onFocus={selectOnFocus ? (event) => event.target.select() : undefined}
     placeholder={placeholder}
   />;
 }
@@ -323,6 +325,17 @@ const nav: Array<{ id: View; label: string; icon: IconName }> = [
   { id: "payments", label: "Pagos", icon: "expenses" },
   { id: "investors", label: "Inversores", icon: "investors" },
 ];
+
+// Cada pantalla tiene su dirección (#presupuesto/rubro), así el botón Atrás del celular o del navegador vuelve a la anterior.
+const viewPaths: Partial<Record<View, string>> = { home: "inicio", budgets: "presupuesto", payments: "pagos", investors: "inversores", categories: "rubros" };
+const placeHash = (view: View, categoryId = "") => `#${viewPaths[view] ?? "inicio"}${categoryId ? `/${encodeURIComponent(categoryId)}` : ""}`;
+const placeFromHash = (hash: string): { view: View; categoryId: string } => {
+  const [path, category = ""] = hash.replace(/^#/, "").split("/");
+  const view = (Object.keys(viewPaths) as View[]).find((id) => viewPaths[id] === path) ?? "home";
+  let categoryId = "";
+  try { categoryId = view === "budgets" ? decodeURIComponent(category) : ""; } catch { /* Dirección mal escrita: se abre el presupuesto completo. */ }
+  return { view, categoryId };
+};
 
 // Colores de categoría validados para daltonismo (ver skill dataviz); los que no entran en la paleta van en gris.
 // Tonos suaves (saturación OKLCH ~0.11); el orden está validado para daltonismo entre vecinos.
@@ -420,7 +433,7 @@ export function ControlObraApp() {
   const [modal, setModal] = useState<ModalName>(null);
   const [selectedLineId, setSelectedLineId] = useState<string>("");
   const [paymentCategoryId, setPaymentCategoryId] = useState<string>("");
-  const [expandedLineId, setExpandedLineId] = useState<string>("");
+  const [loadKind, setLoadKind] = useState<LoadKind>("payment");
   const [expandedPaymentId, setExpandedPaymentId] = useState<string>("");
   const [paymentCategoryFilter, setPaymentCategoryFilter] = useState<string>("");
   const [selectedBudgetId, setSelectedBudgetId] = useState<string>("");
@@ -486,15 +499,44 @@ export function ControlObraApp() {
     return () => window.clearTimeout(timer);
   }, [data, loaded]);
 
-  // Al cambiar de sección se cierra lo que estaba abierto.
-  const goTo = (next: View) => {
-    if (next === view) return;
+  // Muestra una pantalla y cierra lo que estaba abierto en la anterior.
+  const showPlace = (next: View, categoryId: string) => {
     setView(next);
-    setExpandedLineId("");
+    setBudgetCategoryId(categoryId);
     setExpandedInvestorId("");
-    setBudgetCategoryId("");
+    setExpandedPaymentId("");
     setPaymentCategoryFilter("");
+    window.scrollTo({ top: 0 });
   };
+  const goTo = (next: View, categoryId = "") => {
+    const hash = placeHash(next, categoryId);
+    if (hash !== placeHash(view, budgetCategoryId)) window.history.pushState(null, "", hash);
+    showPlace(next, categoryId);
+  };
+  const closeModal = () => {
+    setModal(null);
+    setSelectedLineId(""); setPaymentCategoryId(""); setSelectedBudgetItemId(""); setSelectedBudgetId(""); setSelectedInvestorId(""); setSelectedContributionId("");
+  };
+
+  // Atrás: si hay una ventana abierta la cierra; si no, vuelve a la pantalla anterior.
+  const goBackRef = useRef(() => {});
+  useEffect(() => {
+    goBackRef.current = () => {
+      if (modal) {
+        window.history.pushState(null, "", placeHash(view, budgetCategoryId));
+        closeModal();
+        return;
+      }
+      const place = placeFromHash(window.location.hash);
+      showPlace(place.view, place.categoryId);
+    };
+  });
+  useEffect(() => {
+    const onBack = () => goBackRef.current();
+    if (window.location.hash) onBack();
+    window.addEventListener("popstate", onBack);
+    return () => window.removeEventListener("popstate", onBack);
+  }, []);
 
   const categories = data.categories.filter((item) => !item.archived);
   const subcategories = data.subcategories.filter((item) => !item.archived);
@@ -558,6 +600,7 @@ export function ControlObraApp() {
     return (history.find((item) => item.date <= date) ?? history[history.length - 1])?.rate ?? rate;
   };
   const investorCapitalTotal = data.investors.reduce((sum, investor) => sum + investor.contributions.reduce((contributionSum, contribution) => contributionSum + contributionInUsd(contribution), 0), 0);
+  const selectedBudgetItem = budgetItems.find((item) => item.id === selectedBudgetItemId);
   const selectedInvestor = data.investors.find((item) => item.id === selectedInvestorId);
   const selectedContribution = selectedInvestor?.contributions.find((item) => item.id === selectedContributionId);
 
@@ -602,7 +645,6 @@ export function ControlObraApp() {
       budgetItems: (current.budgetItems ?? []).filter((entry) => entry.id !== item.id),
       payments: current.payments.filter((payment) => payment.expenseId !== item.id),
     }));
-    setExpandedLineId("");
     notify("Línea eliminada del presupuesto");
     return true;
   };
@@ -613,13 +655,15 @@ export function ControlObraApp() {
     notify("Pago eliminado");
   };
 
-  const openPaymentModal = () => {
-    if (!budgetItems.some((item) => remainingFor(item) > 0.005)) {
-      notify(budgetItems.length ? "Todo el presupuesto ya está pagado" : "Primero cargá el presupuesto");
-      return;
-    }
-    setModal("payment");
+  // La ventana de carga es una sola, con dos pestañas: pago o presupuesto.
+  const openLoad = (kind: LoadKind, target: { lineId?: string; categoryId?: string } = {}) => {
+    setLoadKind(kind);
+    setSelectedLineId(target.lineId ?? "");
+    setPaymentCategoryId(target.categoryId ?? "");
+    setModal("load");
   };
+  // Desde Presupuesto, o si todavía no hay nada cargado, arranca en "Presupuesto"; desde el resto, en "Pago".
+  const openLoadHere = () => openLoad(view === "budgets" || view === "categories" || budgetItems.length === 0 ? "budget" : "payment", { categoryId: budgetCategoryId });
 
   // Barra de la inversión (en Inversores): la venta proyectada partida en propiedad, remodelación y ganancia.
   const renderInvestmentStrip = () => {
@@ -657,32 +701,13 @@ export function ControlObraApp() {
       </section>;
   };
 
-  // Abre el detalle de un rubro, desde Inicio o desde Presupuesto. Si tiene una sola línea,
-  // se muestra directo con las opciones de editar y eliminar.
-  const openCategory = (id: string) => {
-    const items = budgetItems.filter((item) => item.categoryId === id);
-    goTo("budgets");
-    setBudgetCategoryId(id);
-    setExpandedLineId(items.length === 1 ? items[0].id : "");
-    window.scrollTo({ top: 0 });
-  };
+  // Abre el detalle de un rubro, desde Inicio o desde Presupuesto.
+  const openCategory = (id: string) => goTo("budgets", id);
 
   const renderHome = () => {
     const pendingPercent = Math.max(0, 100 - totals.paidPercent);
     return <div className="page-content home-view">
-      <div className="home-top">
-      <h1>Inicio</h1>
-      <section className="home-actions" aria-label="Acciones">
-        <button className="action-card" onClick={() => { setSelectedBudgetItemId(""); setModal("budgetItem"); }}>
-          <span className="action-icon"><NavIcon name="budgets" /></span>
-          <b>Agregar al presupuesto</b>
-        </button>
-        <button className="action-card" onClick={openPaymentModal}>
-          <span className="action-icon"><NavIcon name="check" /></span>
-          <b>Registrar pago</b>
-        </button>
-      </section>
-      </div>
+      <SimpleHeading title="Inicio" />
 
       <section className="panel payment-progress">
         <div className="panel-head">
@@ -704,7 +729,7 @@ export function ControlObraApp() {
 
       <section className="panel chart-panel home-budget">
         <div className="panel-head">
-          <div><h2>Presupuesto por rubro</h2>{budgetItems.length > 0 && <p>Tocá uno para pagar, editar o eliminar.</p>}</div>
+          <div><h2>Presupuesto por rubro</h2>{budgetItems.length > 0 && <p>Tocá uno para ver el detalle y pagar.</p>}</div>
           <button className="text-button" onClick={() => goTo("budgets")}>Ver presupuesto</button>
         </div>
         {budgetItems.length === 0
@@ -742,15 +767,14 @@ export function ControlObraApp() {
       setExpandedPaymentId("");
       if (canPay(id)) {
         setPaymentCategoryFilter(data.payments.length ? id : "");
-        setPaymentCategoryId(id);
-        setModal("payment");
+        openLoad("payment", { categoryId: id });
         return;
       }
       setPaymentCategoryFilter((current) => current === id ? "" : id);
       document.getElementById("pagos-realizados")?.scrollIntoView({ behavior: "smooth", block: "start" });
     };
     return <div className="page-content">
-      <SimpleHeading title="Pagos" action="Registrar pago" onAction={openPaymentModal} />
+      <SimpleHeading title="Pagos" />
       {budgetItems.length > 0 && <section className="payment-summary">
         <div><span>Pagado</span><strong className="paid">{money(totals.paidArs, "ARS")}</strong><small>{Math.round(totals.paidPercent)}% · equivale a {money(paidUsdReal, "USD")}</small></div>
         <div><span>Falta pagar</span><strong className="pending">{money(totals.remainingArs, "ARS")}</strong></div>
@@ -760,7 +784,7 @@ export function ControlObraApp() {
       <div className={areas.length > 0 && data.payments.length > 0 ? "payment-columns" : undefined}>
       {areas.length > 0 && <section className="payment-areas-section">
         <h2>Por rubro</h2>
-        <p className="list-hint">Tocá un rubro para registrar un pago, total o parcial.</p>
+        <p className="list-hint">Tocá un rubro para cargar un pago.</p>
         <div className="payment-areas">{areas.map(([id, value]) => {
           const paidPercent = value.total ? Math.round((value.paid / value.total) * 100) : 0;
           return <button type="button" key={id} className={`payment-area ${paymentCategoryFilter === id ? "active" : ""}`} aria-pressed={paymentCategoryFilter === id} onClick={() => selectArea(id)}>
@@ -772,7 +796,7 @@ export function ControlObraApp() {
       </section>}
 
       {data.payments.length === 0
-        ? <EmptyState title="Todavía no hay pagos" copy="Cuando pagues algo del presupuesto, registralo acá. Cada pago se pasa a dólares con la cotización de ese día." action="Registrar pago" onAction={openPaymentModal} />
+        ? <EmptyState title="Todavía no hay pagos" copy="Cuando pagues algo del presupuesto, cargalo acá. Cada pago se pasa a dólares con la cotización de ese día." action="Cargar pago" onAction={() => openLoad(budgetItems.length ? "payment" : "budget")} />
         : <section className="history-block" id="pagos-realizados">
           <div className="history-head">
             <h2>Pagos realizados</h2>
@@ -828,85 +852,60 @@ export function ControlObraApp() {
   };
   const paidArsFor = (item: BudgetItem) => toArs(paidFor(item), item.currency, item.rate);
 
-  const renderBudgetLine = (item: BudgetItem) => {
-    const expanded = expandedLineId === item.id;
-    return <article className={`budget-entry ${expanded ? "expanded" : ""}`} key={item.id}>
-      <button type="button" className="budget-item-row" aria-expanded={expanded} onClick={() => setExpandedLineId((current) => current === item.id ? "" : item.id)}>
-        <span><b>{item.description || "Sin descripción"}</b></span>
-        <span className="budget-item-amounts"><strong>{money(item.amount, item.currency)}</strong>{lineStatus(item)}</span>
-      </button>
-      {expanded && <div className="budget-entry-detail"><InlinePaymentForm
-        expense={item}
-        rateFor={rateForDate}
-        remaining={remainingFor(item)}
-        payments={data.payments.filter((payment) => payment.expenseId === item.id)}
-        removePayment={deletePayment}
-        edit={() => { setSelectedBudgetItemId(item.id); setModal("budgetItem"); }}
-        remove={() => deleteBudgetItem(item)}
-        save={(payment) => {
-          setData((current) => ({ ...current, payments: [...current.payments, payment] }));
-          notify("Pago registrado");
-        }}
-      /></div>}
-    </article>;
-  };
+  // Una línea: tocarla abre la edición; el único botón a la vista es "Pagar".
+  const renderBudgetLine = (item: BudgetItem, showType: boolean) => <article className="budget-entry" key={item.id}>
+    <button type="button" className="budget-item-row" onClick={() => { setSelectedBudgetItemId(item.id); setModal("budgetItem"); }}>
+      <span><b>{item.description || subcategoryName(item.subcategoryId) || "Sin descripción"}</b><small>{showType && item.description && subcategoryName(item.subcategoryId) ? `${subcategoryName(item.subcategoryId)} · ` : ""}Ver o editar ›</small></span>
+      <span className="budget-item-amounts"><strong>{money(item.amount, item.currency)}</strong>{lineStatus(item)}</span>
+    </button>
+    {remainingFor(item) > 0.005 && <button type="button" className="row-payment-button" onClick={() => openLoad("payment", { lineId: item.id })}>Pagar</button>}
+  </article>;
 
   const renderBudgetCategory = (categoryId: string) => {
     const items = budgetItems.filter((item) => item.categoryId === categoryId);
     const total = items.reduce((sum, item) => sum + budgetItemArs(item), 0);
     const paid = items.reduce((sum, item) => sum + paidArsFor(item), 0);
-    // Con una sola línea por pagar, el pago ya está en el detalle de esa línea.
-    const pendingCount = items.filter((item) => remainingFor(item) > 0.005).length;
     const groups = [...Object.keys(typeColors), ""]
       .map((typeId) => ({ typeId, items: items.filter((item) => (typeColors[item.subcategoryId] ? item.subcategoryId : "") === typeId) }))
       .filter((group) => group.items.length > 0);
-    return <>
-      <button className="text-button back-link" onClick={() => { setBudgetCategoryId(""); setExpandedLineId(""); }}>← Todo el presupuesto</button>
-      <section className="category-head">
-        <div><span className="category-dot" style={{ background: categoryColor(categoryId) }} /><h2>{categoryName(categoryId)}</h2></div>
-        <div className="heading-actions">
-          <button className="secondary-button" onClick={() => { setSelectedBudgetItemId(""); setModal("budgetItem"); }}>＋ Agregar a {categoryName(categoryId)}</button>
-          {pendingCount > 1 && <button className="primary-button" onClick={() => { setPaymentCategoryId(categoryId); setModal("payment"); }}>Registrar pago</button>}
-        </div>
-      </section>
+    return <div className="page-content">
+      <button className="text-button back-link" onClick={() => goTo("budgets")}>← Presupuesto</button>
+      <header className="category-head"><span className="category-dot" style={{ background: categoryColor(categoryId) }} /><h1>{categoryName(categoryId)}</h1></header>
       <p className="category-summary">Presupuestado <b>{money(total, "ARS")}</b> · Pagado <b>{money(paid, "ARS")}</b> ({total ? Math.round((paid / total) * 100) : 0}%) · Falta <b>{money(Math.max(0, total - paid), "ARS")}</b></p>
-      {groups.length === 0 ? <div className="inline-empty">No quedan líneas en este rubro.</div> : groups.map((group) => <section className="type-group" key={group.typeId || "none"}>
-        <div className="type-group-head">
-          <h3>{group.typeId ? subcategoryName(group.typeId) : "Sin tipo (editá la línea para elegir uno)"}</h3>
-          <span>{money(group.items.reduce((sum, item) => sum + budgetItemArs(item), 0), "ARS")}</span>
-        </div>
-        <div className="budget-item-list">{group.items.slice().sort((a, b) => budgetItemArs(b) - budgetItemArs(a)).map(renderBudgetLine)}</div>
+      {groups.length === 0 ? <div className="inline-empty">No hay nada cargado en este rubro.</div> : groups.map((group) => <section className="type-group" key={group.typeId || "none"}>
+        {(groups.length > 1 || !group.typeId) && <div className="type-group-head">
+          <h2>{group.typeId ? subcategoryName(group.typeId) : "Sin tipo (editá la línea para elegir uno)"}</h2>
+          {groups.length > 1 && <span>{money(group.items.reduce((sum, item) => sum + budgetItemArs(item), 0), "ARS")}</span>}
+        </div>}
+        <div className="budget-item-list">{group.items.slice().sort((a, b) => budgetItemArs(b) - budgetItemArs(a)).map((item) => renderBudgetLine(item, groups.length === 1))}</div>
       </section>)}
-    </>;
+    </div>;
   };
 
   const renderBudgets = () => {
-    const addItem = () => { setSelectedBudgetItemId(""); setModal("budgetItem"); };
     const typedTotal = budgetItems.filter((item) => typeColors[item.subcategoryId]).reduce((sum, item) => sum + budgetItemArs(item), 0);
     const untypedTotal = budgetTotalArs - typedTotal;
     return <div className="page-content">
-      <SimpleHeading title="Presupuesto" action="Agregar al presupuesto" onAction={addItem} />
-      {budgetItems.length === 0 ? <EmptyState title="Todavía no cargaste el presupuesto" copy="Anotá lo que pensás gastar en cada rubro (contratista, electricista…) y si es mano de obra, materiales, las dos cosas juntas o adicionales." action="Agregar al presupuesto" onAction={addItem} /> : <>
+      <SimpleHeading title="Presupuesto" />
+      {budgetItems.length === 0 ? <EmptyState title="Todavía no cargaste el presupuesto" copy="Anotá lo que pensás gastar en cada rubro (contratista, electricista…) y si es mano de obra, materiales, las dos cosas juntas o adicionales." action="Cargar presupuesto" onAction={() => openLoad("budget")} /> : <>
         <section className="budget-total">
           <strong>{money(budgetTotalArs, "ARS")}</strong>
           <small>Pagado hasta hoy: {money(totals.paidArs, "ARS")} ({Math.round(totals.paidPercent)}%) · falta pagar {money(totals.remainingArs, "ARS")}</small>
         </section>
-        {budgetCategoryId ? renderBudgetCategory(budgetCategoryId) : <>
-          <section className="home-charts">
-            <article className="panel chart-panel">
-              <div className="panel-head"><div><h2>Por rubro</h2><p>Tocá uno para pagar, editar o eliminar.</p></div><button className="text-button" onClick={() => goTo("categories")}>Administrar</button></div>
-              <RingChart ariaLabel="Presupuesto por rubro" onSelect={openCategory} slices={categorySlices(budgetItems.map((item) => [item.categoryId, budgetItemArs(item)]))} scale={budgetTotalArs} center={{ label: "Total", value: money(budgetTotalArs, "ARS") }} />
-            </article>
-            <article className="panel chart-panel">
-              <div className="panel-head"><div><h2>Por tipo</h2></div></div>
-              <RingChart ariaLabel="Presupuesto por tipo" slices={typeSlices(budgetItems.map((item) => [item.subcategoryId, budgetItemArs(item)]))} scale={typedTotal} center={{ label: "Total", value: money(typedTotal, "ARS") }}
-                legendExtra={untypedTotal > 0.5 ? <li className="legend-note">{money(untypedTotal, "ARS")} todavía no tienen tipo: elegíselo desde el detalle del rubro.</li> : undefined} />
-            </article>
-          </section>
-        </>}
+        <section className="home-charts">
+          <article className="panel chart-panel">
+            <div className="panel-head"><div><h2>Por rubro</h2><p>Tocá uno para ver el detalle y pagar.</p></div><button className="text-button" onClick={() => goTo("categories")}>Editar rubros</button></div>
+            <RingChart ariaLabel="Presupuesto por rubro" onSelect={openCategory} slices={categorySlices(budgetItems.map((item) => [item.categoryId, budgetItemArs(item)]))} scale={budgetTotalArs} center={{ label: "Total", value: money(budgetTotalArs, "ARS") }} />
+          </article>
+          <article className="panel chart-panel">
+            <div className="panel-head"><div><h2>Por tipo</h2></div></div>
+            <RingChart ariaLabel="Presupuesto por tipo" slices={typeSlices(budgetItems.map((item) => [item.subcategoryId, budgetItemArs(item)]))} scale={typedTotal} center={{ label: "Total", value: money(typedTotal, "ARS") }}
+              legendExtra={untypedTotal > 0.5 ? <li className="legend-note">{money(untypedTotal, "ARS")} todavía no tienen tipo: elegíselo desde el detalle del rubro.</li> : undefined} />
+          </article>
+        </section>
       </>}
 
-      {!budgetCategoryId && <section className="comparisons">
+      <section className="comparisons">
         <div className="section-head">
           <div><h2>Comparar proveedores</h2></div>
           <button className="secondary-button" onClick={() => setModal("budget")}>＋ Nueva comparación</button>
@@ -933,7 +932,7 @@ export function ControlObraApp() {
           </section>;
         })}</div>
         )}
-      </section>}
+      </section>
     </div>;
   };
 
@@ -1236,6 +1235,7 @@ export function ControlObraApp() {
     <main className="app-shell">
       <aside className="sidebar">
         <div className="brand"><b>Control de Obra</b></div>
+        <button className="primary-button load-button" onClick={openLoadHere}><NavIcon name="plus" />Cargar</button>
         <nav>{nav.map((item) => <button key={item.id} className={activeNav === item.id ? "active" : ""} onClick={() => goTo(item.id)}><NavIcon name={item.icon} />{item.label}</button>)}</nav>
         <div className="sidebar-foot"><div className={`sync-dot ${saveStatus}`} /><span>{saveLabel}</span></div>
       </aside>
@@ -1247,27 +1247,38 @@ export function ControlObraApp() {
         </header>
         {view === "home" && renderHome()}
         {view === "payments" && renderPayments()}
-        {view === "budgets" && renderBudgets()}
+        {view === "budgets" && (budgetCategoryId ? renderBudgetCategory(budgetCategoryId) : renderBudgets())}
         {view === "investors" && renderInvestors()}
         {view === "categories" && renderCategories()}
       </section>
 
-      <nav className="bottom-nav">{nav.map((item) => <button key={item.id} className={activeNav === item.id ? "active" : ""} onClick={() => goTo(item.id)}><NavIcon name={item.icon} /><small>{item.label}</small></button>)}</nav>
+      <nav className="bottom-nav">{nav.map((item, index) => <Fragment key={item.id}>
+        {index === 2 && <button className="load-tab" onClick={openLoadHere}><span><NavIcon name="plus" /></span><small>Cargar</small></button>}
+        <button className={activeNav === item.id ? "active" : ""} onClick={() => goTo(item.id)}><NavIcon name={item.icon} /><small>{item.label}</small></button>
+      </Fragment>)}</nav>
 
-      {modal === "budgetItem" && <BudgetItemModal data={data} rate={rate} item={budgetItems.find((item) => item.id === selectedBudgetItemId)} defaultCategoryId={budgetCategoryId} categoryColor={categoryColor} addNamedItem={addNamedItem}
-        remove={() => {
-          const item = budgetItems.find((entry) => entry.id === selectedBudgetItemId);
-          if (item && deleteBudgetItem(item)) { setModal(null); setSelectedBudgetItemId(""); }
-        }}
-        close={() => { setModal(null); setSelectedBudgetItemId(""); }}
-        save={(item) => {
-          setData((current) => {
-            const items = current.budgetItems ?? [];
-            return { ...current, budgetItems: items.some((entry) => entry.id === item.id) ? items.map((entry) => entry.id === item.id ? item : entry) : [...items, item] };
-          });
-          setModal(null); setSelectedBudgetItemId(""); goTo("budgets"); notify("Presupuesto guardado");
-        }} />}
-      {modal === "payment" && <PaymentModal lines={budgetItems} rateFor={rateForDate} initialLineId={selectedLineId} initialCategoryId={paymentCategoryId} remainingFor={remainingFor} categoryName={categoryName} subcategoryName={subcategoryName} categoryColor={categoryColor} close={() => { setModal(null); setSelectedLineId(""); setPaymentCategoryId(""); }} save={(payments) => { setData((current) => ({ ...current, payments: [...current.payments, ...payments] })); setModal(null); setSelectedLineId(""); setPaymentCategoryId(""); notify(payments.length === 1 ? "Pago registrado" : `${payments.length} pagos registrados`); }} />}
+      {modal === "load" && <LoadModal kind={loadKind} setKind={setLoadKind} fixed={Boolean(selectedLineId)} close={closeModal}
+        payment={<PaymentForm lines={budgetItems} rateFor={rateForDate} initialLineId={selectedLineId} initialCategoryId={paymentCategoryId} remainingFor={remainingFor} categoryName={categoryName} subcategoryName={subcategoryName} categoryColor={categoryColor}
+          loadBudget={() => setLoadKind("budget")}
+          save={(payments) => {
+            setData((current) => ({ ...current, payments: [...current.payments, ...payments] }));
+            closeModal(); notify(payments.length === 1 ? "Pago guardado" : `${payments.length} pagos guardados`);
+          }} />}
+        budget={<BudgetItemForm data={data} rate={rate} defaultCategoryId={paymentCategoryId} categoryColor={categoryColor} addNamedItem={addNamedItem}
+          save={(item, another) => {
+            setData((current) => ({ ...current, budgetItems: [...(current.budgetItems ?? []), item] }));
+            if (!another) closeModal();
+            notify(`${categoryName(item.categoryId)}: ${money(item.amount, item.currency)} sumado al presupuesto`);
+          }} />} />}
+      {modal === "budgetItem" && selectedBudgetItem && <Modal title="Editar presupuesto" close={closeModal} wide>
+        <BudgetItemForm data={data} rate={rate} item={selectedBudgetItem} categoryColor={categoryColor} addNamedItem={addNamedItem}
+          remove={() => { if (deleteBudgetItem(selectedBudgetItem)) closeModal(); }}
+          save={(item) => {
+            setData((current) => ({ ...current, budgetItems: (current.budgetItems ?? []).map((entry) => entry.id === item.id ? item : entry) }));
+            closeModal(); notify("Presupuesto guardado");
+          }} />
+        <LinePayments payments={data.payments.filter((payment) => payment.expenseId === selectedBudgetItem.id)} removePayment={deletePayment} />
+      </Modal>}
       {modal === "budget" && <BudgetModal categories={categories} subcategories={subcategories} categoryColor={categoryColor} addNamedItem={addNamedItem} close={() => setModal(null)} save={(group) => { setData((current) => ({ ...current, budgetGroups: [...current.budgetGroups, group] })); setSelectedBudgetId(group.id); goTo("budgets"); setModal("offer"); notify("Comparación creada"); }} />}
       {modal === "offer" && <OfferModal rate={rate} group={data.budgetGroups.find((item) => item.id === selectedBudgetId)} close={() => { setModal(null); setSelectedBudgetId(""); }} save={(offer) => { setData((current) => ({ ...current, budgetGroups: current.budgetGroups.map((group) => group.id === selectedBudgetId ? { ...group, offers: [...group.offers, offer] } : group) })); setModal(null); setSelectedBudgetId(""); notify("Oferta agregada"); }} />}
       {modal === "rate" && <RateModal rate={rate} date={rateDate} source={rateSource} history={data.exchangeRateHistory ?? []} close={() => setModal(null)} save={(nextRate, nextDate) => { const nextSource = "Cotización ajustada manualmente"; setRate(nextRate); setRateDate(nextDate); setRateSource(nextSource); setData((current) => ({ ...current, exchangeRateHistory: updateRateHistory(current.exchangeRateHistory ?? [], { date: nextDate, rate: nextRate, source: nextSource }) })); setModal(null); notify("Cotización actualizada"); }} />}
@@ -1330,8 +1341,8 @@ function RubroPicker({ categories, value, setValue, colorFor, onNew, error = fal
   </div>{error && <small className="field-error">Elegí un rubro.</small>}</div>;
 }
 
-function AmountField({ label, currency, setCurrency, amount, setAmount, invalid = false, className = "span-2" }: { label: string; currency: Currency; setCurrency: (value: Currency) => void; amount: string; setAmount: (value: string) => void; invalid?: boolean; className?: string }) {
-  return <div className={`amount-field ${className}`}><span>{label}</span><div className="amount-control"><CurrencyFields currency={currency} setCurrency={setCurrency} /><label className="amount-input"><span>{currency === "USD" ? "US$" : "$"}</span><FormattedAmountInput ariaLabel={`${label} en ${currency}`} required invalid={invalid} value={amount} setValue={setAmount} placeholder="0" /></label></div></div>;
+function AmountField({ label, currency, setCurrency, amount, setAmount, invalid = false, className = "span-2", selectOnFocus = false }: { label: string; currency: Currency; setCurrency: (value: Currency) => void; amount: string; setAmount: (value: string) => void; invalid?: boolean; className?: string; selectOnFocus?: boolean }) {
+  return <div className={`amount-field ${className}`}><span>{label}</span><div className="amount-control"><CurrencyFields currency={currency} setCurrency={setCurrency} /><label className="amount-input"><span>{currency === "USD" ? "US$" : "$"}</span><FormattedAmountInput ariaLabel={`${label} en ${currency}`} required invalid={invalid} value={amount} setValue={setAmount} selectOnFocus={selectOnFocus} placeholder="0" /></label></div></div>;
 }
 
 function ConversionHint({ amount, currency, rate }: { amount: string; currency: Currency; rate: number }) {
@@ -1339,12 +1350,24 @@ function ConversionHint({ amount, currency, rate }: { amount: string; currency: 
   return <p className="conversion-hint span-2">≈ {currency === "ARS" ? money(Number(amount) / rate, "USD") : money(Number(amount) * rate, "ARS")} (dólar {money(rate, "ARS")})</p>;
 }
 
-function MoreOptions({ open, setOpen, summary, children }: { open: boolean; setOpen: (value: boolean) => void; summary: string; children: ReactNode }) {
+function MoreOptions({ open, setOpen, title = "Más opciones", summary, children }: { open: boolean; setOpen: (value: boolean) => void; title?: string; summary: string; children: ReactNode }) {
   if (open) return <>{children}</>;
-  return <button type="button" className="more-options span-2" onClick={() => setOpen(true)}><span>＋ Más opciones</span><small>{summary}</small></button>;
+  return <button type="button" className="more-options span-2" onClick={() => setOpen(true)}><span>＋ {title}</span><small>{summary}</small></button>;
 }
 
-function BudgetItemModal({ data, rate, item, defaultCategoryId, categoryColor, addNamedItem, remove, close, save }: { data: AppState; rate: number; item?: BudgetItem; defaultCategoryId?: string; categoryColor: (id: string) => string; addNamedItem: (kind: "category" | "subcategory") => string; remove: () => void; close: () => void; save: (item: BudgetItem) => void }) {
+// Ventana única para cargar: arriba se elige si es un pago o un presupuesto.
+// Si se abrió desde el botón "Pagar" de una línea, ya se sabe qué es y no se pregunta.
+function LoadModal({ kind, setKind, fixed, payment, budget, close }: { kind: LoadKind; setKind: (kind: LoadKind) => void; fixed: boolean; payment: ReactNode; budget: ReactNode; close: () => void }) {
+  return <Modal title={fixed ? "Cargar pago" : "Cargar"} close={close} wide>
+    {!fixed && <div className="load-kind"><div className="choice-toggle" role="radiogroup" aria-label="Qué querés cargar">
+      <button type="button" role="radio" aria-checked={kind === "payment"} className={kind === "payment" ? "active" : ""} onClick={() => setKind("payment")}>Un pago</button>
+      <button type="button" role="radio" aria-checked={kind === "budget"} className={kind === "budget" ? "active" : ""} onClick={() => setKind("budget")}>Un presupuesto</button>
+    </div></div>}
+    {kind === "payment" ? payment : budget}
+  </Modal>;
+}
+
+function BudgetItemForm({ data, rate, item, defaultCategoryId, categoryColor, addNamedItem, remove, save }: { data: AppState; rate: number; item?: BudgetItem; defaultCategoryId?: string; categoryColor: (id: string) => string; addNamedItem: (kind: "category" | "subcategory") => string; remove?: () => void; save: (item: BudgetItem, another: boolean) => void }) {
   const options = typeOptions(data.subcategories);
   const [amount, setAmount] = useState(item?.amount?.toString() ?? "");
   const [currency, setCurrency] = useState<Currency>(item?.currency ?? "ARS");
@@ -1354,12 +1377,15 @@ function BudgetItemModal({ data, rate, item, defaultCategoryId, categoryColor, a
   const [typeMissing, setTypeMissing] = useState(false);
   const [categoryMissing, setCategoryMissing] = useState(false);
   const selectedRate = item?.rate ?? rate;
-  return <Modal title={item ? "Editar presupuesto" : "Agregar al presupuesto"} close={close} wide><form className="form-grid rubro-form" onSubmit={(event) => {
+  return <form className="form-grid rubro-form" onSubmit={(event) => {
     event.preventDefault();
+    const another = ((event.nativeEvent as SubmitEvent).submitter as HTMLButtonElement | null)?.value === "another";
     if (!categoryId) setCategoryMissing(true);
     if (!subcategoryId) setTypeMissing(true);
     if (!categoryId || !subcategoryId || Number(amount) <= 0) return;
-    save({ id: item?.id ?? uid("bitem"), categoryId, subcategoryId, description: description.trim(), amount: Number(amount), currency, rate: selectedRate, comparisonId: item?.comparisonId });
+    save({ id: item?.id ?? uid("bitem"), categoryId, subcategoryId, description: description.trim(), amount: Number(amount), currency, rate: selectedRate, comparisonId: item?.comparisonId }, another);
+    // Para seguir cargando se conserva el tipo y la moneda; el resto cambia de una línea a otra.
+    if (another) { setAmount(""); setDescription(""); setCategoryId(defaultCategoryId ?? ""); }
   }}>
     <div className="area-main">
       <AmountField label="Monto que pensás gastar" currency={currency} setCurrency={setCurrency} amount={amount} setAmount={setAmount} />
@@ -1368,115 +1394,104 @@ function BudgetItemModal({ data, rate, item, defaultCategoryId, categoryColor, a
     <RubroPicker categories={data.categories} value={categoryId} setValue={(value) => { setCategoryId(value); setCategoryMissing(false); }} colorFor={categoryColor} onNew={() => addNamedItem("category")} error={categoryMissing} />
     <SubcategoryOptions options={options} value={subcategoryId} setValue={(value) => { setSubcategoryId(value); setTypeMissing(false); }} error={typeMissing} />
     <label className="area-extra"><span>Descripción (opcional)</span><input value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Ej: revoque y pintura del living" /></label>
-    <FormActions close={close} label={item ? "Guardar cambios" : "Agregar"} deleteLabel={item ? "Eliminar" : undefined} onDelete={remove} />
-  </form></Modal>;
+    <div className="form-actions span-2">
+      {remove && <button type="button" className="danger-button" onClick={remove}>Eliminar</button>}
+      {/* "Guardar" va primero en el código para que la tecla Enter guarde y cierre. */}
+      <button type="submit" className="primary-button">{item ? "Guardar cambios" : "Guardar"}</button>
+      {!item && <button type="submit" value="another" className="secondary-button save-another">Guardar y cargar otro</button>}
+    </div>
+  </form>;
 }
 
-function InlinePaymentForm({ expense, rateFor, remaining, payments, removePayment, edit, remove, save }: { expense: Payable; rateFor: (date: string) => number; remaining: number; payments: Payment[]; removePayment: (payment: Payment) => void; edit?: () => void; remove?: () => void; save: (payment: Payment) => void }) {
-  const [partial, setPartial] = useState(false);
-  const [date, setDate] = useState(today());
-  const [description, setDescription] = useState("");
-  const [amount, setAmount] = useState("");
-  const [currency, setCurrency] = useState<Currency>(expense.currency);
-  const rate = rateFor(date);
-  const todayRate = rateFor(today());
-  const maxAmount = currency === expense.currency
-    ? remaining
-    : expense.currency === "ARS"
-      ? remaining / rate
-      : remaining * rate;
-  const debitAmount = expense.currency === currency
-    ? Number(amount)
-    : expense.currency === "ARS"
-      ? Number(amount) * rate
-      : Number(amount) / rate;
-  const tooMuch = Number(amount) > maxAmount + 0.005;
-  const submit = (event: FormEvent) => {
-    event.preventDefault();
-    if (!amount || Number(amount) <= 0 || tooMuch) return;
-    save({ id: uid("pay"), expenseId: expense.id, date, description: description.trim(), amount: Number(amount), currency, rate });
-    setPartial(false);
-    setAmount("");
-    setDescription("");
-  };
-  const payFull = () => save({ id: uid("pay"), expenseId: expense.id, date: today(), description: "", amount: remaining, currency: expense.currency, rate: todayRate });
-  const details = [
-    expense.responsible && ["Responsable", expense.responsible],
-  ].filter(Boolean) as string[][];
-
-  return <div className="inline-payment-panel">
-    {edit && remove && <div className="expense-detail-head">
-      <dl className="expense-detail-grid">{details.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-      <div className="expense-detail-actions"><button type="button" className="mini-button" onClick={edit}>Editar</button><button type="button" className="danger-button compact" onClick={remove}>Eliminar</button></div>
-    </div>}
-    {payments.length > 0 && <div className="expense-payments">
-      <span>Pagos realizados</span>
-      {payments.slice().sort((a, b) => a.date.localeCompare(b.date)).map((payment) => <div key={payment.id}>
-        <small>{shortDate(payment.date)}{payment.description ? ` · ${payment.description}` : ""}</small>
-        <b>{money(payment.amount, payment.currency)}{payment.currency === "ARS" && <small className="usd-note">US$ {usdPlain(payment.amount / payment.rate)} · dólar {money(payment.rate, "ARS")}</small>}</b>
-        <button type="button" className="link-danger" onClick={() => removePayment(payment)}>Eliminar</button>
-      </div>)}
-    </div>}
-    {remaining <= 0.005 ? <div className="inline-payment-complete">✓ Esto ya está pagado.</div> : !partial ? <div className="full-payment-choice">
-      <div><span>Falta pagar</span><b>{money(remaining, expense.currency)}</b>{expense.currency === "ARS" && <small>Pagado hoy son US$ {usdPlain(remaining / todayRate)} (dólar {money(todayRate, "ARS")})</small>}</div>
-      <button type="button" className="secondary-button" onClick={() => setPartial(true)}>Pagar una parte</button>
-      <button type="button" className="primary-button" onClick={payFull}>Pagar todo</button>
-    </div> : <form className="form-grid inline-payment-form" onSubmit={submit}>
-      <AmountField label="Monto pagado" currency={currency} setCurrency={(value) => { setCurrency(value); setAmount(""); }} amount={amount} setAmount={setAmount} invalid={tooMuch} />
-      {amount && Number(amount) > 0 && <p className={`conversion-hint span-2 ${tooMuch ? "error" : ""}`}>{tooMuch ? <>Supera lo que falta pagar. Máximo: <b>{money(maxAmount, currency)}</b></> : <>Se descuentan {money(debitAmount, expense.currency)} del saldo.{currency === "ARS" && <> Se pasa a <b>US$ {usdPlain(Number(amount) / rate)}</b> con el dólar del {date === today() ? "día de hoy" : shortDate(date)} ({money(rate, "ARS")}).</>}</>}</p>}
-      <label><span>Fecha del pago</span><DateInput required value={date} setValue={setDate} /></label>
-      <label><span>Nota (opcional)</span><input value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Ej: transferencia" /></label>
-      <div className="form-actions span-2"><button type="button" className="secondary-button" onClick={() => setPartial(false)}>Cancelar</button><button className="primary-button" type="submit">Guardar pago</button></div>
-    </form>}
+function LinePayments({ payments, removePayment }: { payments: Payment[]; removePayment: (payment: Payment) => void }) {
+  if (!payments.length) return null;
+  return <div className="expense-payments line-payments">
+    <span>Pagos realizados</span>
+    {payments.slice().sort((a, b) => a.date.localeCompare(b.date)).map((payment) => <div key={payment.id}>
+      <small>{shortDate(payment.date)}{payment.description ? ` · ${payment.description}` : ""}</small>
+      <b>{money(payment.amount, payment.currency)}{payment.currency === "ARS" && <small className="usd-note">US$ {usdPlain(payment.amount / payment.rate)} · dólar {money(payment.rate, "ARS")}</small>}</b>
+      <button type="button" className="link-danger" onClick={() => removePayment(payment)}>Eliminar</button>
+    </div>)}
   </div>;
 }
 
-// Registrar un pago en pasos: rubro → todo el rubro o qué se pagó (agrupado por tipo) → cuánto.
-function PaymentModal({ lines, rateFor, initialLineId, initialCategoryId, remainingFor, categoryName, subcategoryName, categoryColor, close, save }: { lines: BudgetItem[]; rateFor: (date: string) => number; initialLineId: string; initialCategoryId: string; remainingFor: (line: Payable) => number; categoryName: (id: string) => string; subcategoryName: (id: string) => string; categoryColor: (id: string) => string; close: () => void; save: (payments: Payment[]) => void }) {
+// Cargar un pago: rubro → qué se pagó (solo si hay varias líneas) → monto.
+// El monto viene con todo lo que falta: para un pago total se guarda así, para uno parcial se cambia.
+function PaymentForm({ lines, rateFor, initialLineId, initialCategoryId, remainingFor, categoryName, subcategoryName, categoryColor, loadBudget, save }: { lines: BudgetItem[]; rateFor: (date: string) => number; initialLineId: string; initialCategoryId: string; remainingFor: (line: Payable) => number; categoryName: (id: string) => string; subcategoryName: (id: string) => string; categoryColor: (id: string) => string; loadBudget: () => void; save: (payments: Payment[]) => void }) {
   const pending = lines.filter((item) => remainingFor(item) > 0.005);
   const initialLine = pending.find((item) => item.id === initialLineId);
-  const [categoryId, setCategoryId] = useState(initialLine?.categoryId ?? initialCategoryId);
-  const [lineId, setLineId] = useState(initialLine?.id ?? "");
+  const [categoryId, setCategoryId] = useState(initialLine?.categoryId ?? (pending.some((item) => item.categoryId === initialCategoryId) ? initialCategoryId : ""));
+  const [choice, setChoice] = useState(initialLine?.id ?? "");
+  // null = todo lo que falta, en la moneda elegida.
+  const [typedAmount, setTypedAmount] = useState<string | null>(null);
+  const [chosenCurrency, setChosenCurrency] = useState<Currency | null>(null);
+  const [date, setDate] = useState(today());
+  const [description, setDescription] = useState("");
+  const [showMore, setShowMore] = useState(false);
+
   const categoryIds = [...new Set(pending.map((item) => item.categoryId))].sort((a, b) => categoryName(a).localeCompare(categoryName(b), "es"));
-  const inCategory = pending.filter((item) => item.categoryId === categoryId);
-  // Si al rubro le queda una sola línea por pagar, no hace falta elegirla.
-  const line = pending.find((item) => item.id === lineId) ?? (inCategory.length === 1 ? inCategory[0] : undefined);
   const typeOrder = (id: string) => { const index = Object.keys(typeColors).indexOf(id); return index < 0 ? 99 : index; };
-  const typeIds = [...new Set(inCategory.map((item) => item.subcategoryId))].sort((a, b) => typeOrder(a) - typeOrder(b));
-  const lineLabel = (item: BudgetItem) => item.description || subcategoryName(item.subcategoryId) || "Sin descripción";
-  const sameCurrency = inCategory.every((item) => item.currency === inCategory[0].currency);
-  const categoryRemaining = sameCurrency
-    ? money(inCategory.reduce((sum, item) => sum + remainingFor(item), 0), inCategory[0]?.currency ?? "ARS")
-    : money(inCategory.reduce((sum, item) => sum + toArs(remainingFor(item), item.currency, item.rate), 0), "ARS");
-  // Pagar todo el rubro registra un pago por línea, así cada una queda saldada en su moneda.
-  const payCategory = () => save(inCategory.map((item) => ({ id: uid("pay"), expenseId: item.id, date: today(), description: "", amount: remainingFor(item), currency: item.currency, rate: rateFor(today()) })));
+  const inCategory = pending.filter((item) => item.categoryId === categoryId).sort((a, b) => typeOrder(a.subcategoryId) - typeOrder(b.subcategoryId));
+  const payAll = choice === "all" && inCategory.length > 1;
+  const line = inCategory.length === 1 ? inCategory[0] : inCategory.find((item) => item.id === choice);
+  const lineLabel = (item: BudgetItem) => [subcategoryName(item.subcategoryId), item.description].filter(Boolean).join(" · ") || "Sin descripción";
+  const remainingLabel = (items: BudgetItem[]) => items.every((item) => item.currency === items[0].currency)
+    ? money(items.reduce((sum, item) => sum + remainingFor(item), 0), items[0]?.currency ?? "ARS")
+    : money(items.reduce((sum, item) => sum + toArs(remainingFor(item), item.currency, item.rate), 0), "ARS");
 
-  return <Modal title="Registrar pago" close={close} wide><div className="form-grid">
-    {!categoryId && <div className="field span-2"><span>¿De qué rubro es el pago?</span><div className="pick-grid">
-      {categoryIds.map((id) => <button type="button" key={id} className="pick-option" onClick={() => setCategoryId(id)}><i style={{ background: categoryColor(id) }} />{categoryName(id)}</button>)}
-    </div></div>}
+  const rate = rateFor(date);
+  const remaining = line ? remainingFor(line) : 0;
+  const currency = chosenCurrency ?? line?.currency ?? "ARS";
+  const maxAmount = !line || currency === line.currency ? remaining : line.currency === "ARS" ? remaining / rate : remaining * rate;
+  const fullAmount = (Math.round(maxAmount * 100) / 100).toString();
+  const isFull = typedAmount === null || typedAmount !== "" && Number(typedAmount) === Number(fullAmount);
+  // El pago total guarda el valor exacto, sin redondear, para que la línea quede saldada.
+  const amount = isFull ? maxAmount : Number(typedAmount);
+  const tooMuch = amount > maxAmount + 0.005;
+  const inLineCurrency = !line || currency === line.currency ? amount : line.currency === "ARS" ? amount * rate : amount / rate;
 
-    {categoryId && !line && <div className="field span-2">
-      <button type="button" className="text-button pick-back" onClick={() => setCategoryId("")}>← {categoryName(categoryId)} · cambiar rubro</button>
-      <div className="full-payment-choice category-payment">
-        <div><span>Falta pagar en {categoryName(categoryId)}</span><b>{categoryRemaining}</b></div>
-        <button type="button" className="primary-button" onClick={payCategory}>Pagar todo</button>
-      </div>
-      <span>¿Pagaste una parte? Elegí qué</span>
-      {typeIds.map((typeId) => <div className="pick-group" key={typeId || "none"}>
-        <small>{subcategoryName(typeId) || "Sin tipo"}</small>
-        {inCategory.filter((item) => item.subcategoryId === typeId).map((item) => <button type="button" key={item.id} className="pick-option line" onClick={() => setLineId(item.id)}>{lineLabel(item)}<span className="pick-amount">{money(remainingFor(item), item.currency)}</span></button>)}
-      </div>)}
+  const pick = (id: string) => { setChoice(id); setTypedAmount(null); setChosenCurrency(null); };
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    const note = description.trim();
+    if (payAll) {
+      // Un pago por línea, así cada una queda saldada en su moneda.
+      save(inCategory.map((item) => ({ id: uid("pay"), expenseId: item.id, date, description: note, amount: remainingFor(item), currency: item.currency, rate })));
+      return;
+    }
+    if (!line || amount <= 0 || tooMuch) return;
+    save([{ id: uid("pay"), expenseId: line.id, date, description: note, amount, currency, rate }]);
+  };
+
+  if (!pending.length) return <div className="load-empty"><p>{lines.length ? "Todo el presupuesto ya está pagado." : "Para cargar un pago, primero cargá el presupuesto."}</p><button type="button" className="primary-button" onClick={loadBudget}>Cargar un presupuesto</button></div>;
+
+  return <form className="form-grid" onSubmit={submit}>
+    {!categoryId ? <div className="field span-2"><span>¿De qué rubro es el pago?</span><div className="pick-grid pending">
+      {categoryIds.map((id) => <button type="button" key={id} className="pick-option" onClick={() => { setCategoryId(id); pick(""); }}><i style={{ background: categoryColor(id) }} />{categoryName(id)}<span className="pick-amount">{remainingLabel(pending.filter((item) => item.categoryId === id))}</span></button>)}
+    </div></div> : <div className="pick-selected span-2">
+      <span><i style={{ background: categoryColor(categoryId) }} /><b>{categoryName(categoryId)}</b>{line && ` · ${lineLabel(line)}`}</span>
+      {!initialLine && <button type="button" className="text-button" onClick={() => { setCategoryId(""); pick(""); }}>Cambiar</button>}
     </div>}
 
+    {categoryId && !initialLine && inCategory.length > 1 && <div className="field span-2"><span>¿Qué pagaste?</span><div className="pick-lines" role="radiogroup" aria-label="Qué pagaste">
+      {inCategory.map((item) => <button type="button" role="radio" aria-checked={choice === item.id} key={item.id} className={`pick-option line ${choice === item.id ? "active" : ""}`} onClick={() => pick(item.id)}>{lineLabel(item)}<span className="pick-amount">{money(remainingFor(item), item.currency)}</span></button>)}
+      <button type="button" role="radio" aria-checked={payAll} className={`pick-option line ${payAll ? "active" : ""}`} onClick={() => pick("all")}>Todo lo que falta del rubro<span className="pick-amount">{remainingLabel(inCategory)}</span></button>
+    </div></div>}
+
     {line && <>
-      <div className="pick-selected span-2">
-        <span><i style={{ background: categoryColor(line.categoryId) }} /><b>{categoryName(line.categoryId)}</b> · {subcategoryName(line.subcategoryId)}{line.description ? ` · ${line.description}` : ""}</span>
-        <button type="button" className="text-button" onClick={() => { setLineId(""); if (inCategory.length === 1) setCategoryId(""); }}>Cambiar</button>
-      </div>
-      <div className="span-2"><InlinePaymentForm key={line.id} expense={line} rateFor={rateFor} remaining={remainingFor(line)} payments={[]} removePayment={() => undefined} save={(payment) => save([payment])} /></div>
+      <AmountField label="¿Cuánto pagaste?" currency={currency} setCurrency={(value) => { setChosenCurrency(value); setTypedAmount(null); }} amount={typedAmount ?? fullAmount} setAmount={setTypedAmount} invalid={tooMuch} selectOnFocus />
+      <p className={`conversion-hint span-2 ${tooMuch ? "error" : ""}`}>{tooMuch
+        ? <>Supera lo que falta pagar. Máximo: <b>{money(maxAmount, currency)}</b></>
+        : <>{isFull ? "Es todo lo que falta. Si pagaste una parte, cambiá el monto." : <>Pago parcial: van a faltar <b>{money(Math.max(0, remaining - inLineCurrency), line.currency)}</b>.</>}{currency === "ARS" && amount > 0 && <> Son US$ {usdPlain(amount / rate)} con el dólar a {money(rate, "ARS")}.</>}</>}</p>
     </>}
-  </div></Modal>;
+    {(line || payAll) && <>
+      <MoreOptions open={showMore} setOpen={setShowMore} title="Cambiar fecha o agregar nota" summary={`Fecha: ${date === today() ? "hoy" : shortDate(date)}`}>
+        <label><span>Fecha del pago</span><DateInput required value={date} setValue={setDate} /></label>
+        <label><span>Nota (opcional)</span><input value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Ej: transferencia" /></label>
+      </MoreOptions>
+      <div className="form-actions single span-2"><button type="submit" className="primary-button" disabled={!payAll && (amount <= 0 || tooMuch)}>Guardar pago de {payAll ? remainingLabel(inCategory) : money(amount, currency)}</button></div>
+    </>}
+  </form>;
 }
 
 function ProgressModal({ categories, subcategories, addSubcategoryForCategory, close, save }: { categories: Category[]; subcategories: Subcategory[]; addSubcategoryForCategory: (categoryId: string) => string; close: () => void; save: (item: ProgressItem) => void }) {
