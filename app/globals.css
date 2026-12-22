@@ -296,6 +296,7 @@ h1, h2, h3 { letter-spacing: -.02em; }
 .type-group-head span { color: var(--muted); font-weight: 600; }
 .budget-item-amounts small.unpaid { color: var(--muted); }
 .choice-toggle.invalid { border-color: var(--red); }
+.field-hint { color: var(--muted); font-size: 13px; }
 .field-error { color: var(--red); font-size: 13px; }
 .comparisons { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 10px; }

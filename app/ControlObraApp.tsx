@@ -224,6 +224,10 @@ function normalizeState(candidate: AppState | undefined): AppState {
 const localDate = (date: Date) => [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
 const today = () => localDate(new Date());
 const yesterday = () => { const date = new Date(); date.setDate(date.getDate() - 1); return localDate(date); };
+// Qué se cargó por última vez en este dispositivo, para abrir la ventana de carga directo ahí.
+const lastLoadKey = "control-obra:ultima-carga";
+const lastLoadKind = (): LoadKind => { try { return window.localStorage.getItem(lastLoadKey) === "budget" ? "budget" : "payment"; } catch { return "payment"; } };
+const rememberLoadKind = (kind: LoadKind) => { try { window.localStorage.setItem(lastLoadKey, kind); } catch { /* Sin almacenamiento se arranca siempre en "Pago". */ } };
 const uid = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
 const money = (value: number, currency: Currency) =>
   new Intl.NumberFormat("es-AR", {
@@ -662,8 +666,11 @@ export function ControlObraApp() {
     setPaymentCategoryId(target.categoryId ?? "");
     setModal("load");
   };
-  // Desde Presupuesto, o si todavía no hay nada cargado, arranca en "Presupuesto"; desde el resto, en "Pago".
-  const openLoadHere = () => openLoad(view === "budgets" || view === "categories" || budgetItems.length === 0 ? "budget" : "payment", { categoryId: budgetCategoryId });
+  // En Presupuesto (o sin nada cargado) arranca en "Presupuesto" y en Pagos, en "Pago". Desde el resto, en lo último que se guardó.
+  const openLoadHere = () => {
+    const inBudget = view === "budgets" || view === "categories" || budgetItems.length === 0;
+    openLoad(inBudget || (view !== "payments" && lastLoadKind() === "budget") ? "budget" : "payment", { categoryId: budgetCategoryId });
+  };
 
   // Barra de la inversión (en Inversores): la venta proyectada partida en propiedad, remodelación y ganancia.
   const renderInvestmentStrip = () => {
@@ -1262,11 +1269,13 @@ export function ControlObraApp() {
           loadBudget={() => setLoadKind("budget")}
           save={(payments) => {
             setData((current) => ({ ...current, payments: [...current.payments, ...payments] }));
+            rememberLoadKind("payment");
             closeModal(); notify(payments.length === 1 ? "Pago guardado" : `${payments.length} pagos guardados`);
           }} />}
         budget={<BudgetItemForm data={data} rate={rate} defaultCategoryId={paymentCategoryId} categoryColor={categoryColor} addNamedItem={addNamedItem}
           save={(item, another) => {
             setData((current) => ({ ...current, budgetItems: [...(current.budgetItems ?? []), item] }));
+            rememberLoadKind("budget");
             if (!another) closeModal();
             notify(`${categoryName(item.categoryId)}: ${money(item.amount, item.currency)} sumado al presupuesto`);
           }} />} />}
@@ -1327,10 +1336,10 @@ function SubcategorySelect({ categoryId, value, setValue, categories, subcategor
 // Todo lo presupuestado es Mano de obra, Materiales, las dos cosas juntas o Adicionales.
 const typeOptions = (subcategories: Subcategory[]) => subcategories.filter((item) => !item.archived && defaultSubcategoryIds.has(item.id));
 
-function SubcategoryOptions({ options, value, setValue, error = false }: { options: Subcategory[]; value: string; setValue: (value: string) => void; error?: boolean }) {
+function SubcategoryOptions({ options, value, setValue, error = false, hint }: { options: Subcategory[]; value: string; setValue: (value: string) => void; error?: boolean; hint?: string }) {
   return <div className="field span-2 area-type"><span>Tipo</span><div className={`choice-toggle types ${error ? "invalid" : ""}`} role="radiogroup" aria-label="Tipo">
     {options.map((item) => <button type="button" role="radio" aria-checked={value === item.id} key={item.id} className={value === item.id ? "active" : ""} onClick={() => setValue(item.id)}>{item.name}</button>)}
-  </div>{error && <small className="field-error">Elegí si es mano de obra, materiales, las dos cosas juntas o adicionales.</small>}</div>;
+  </div>{error && <small className="field-error">Elegí si es mano de obra, materiales, las dos cosas juntas o adicionales.</small>}{hint && <small className="field-hint">{hint}</small>}</div>;
 }
 
 // Rubro con botones de colores (igual que al registrar un pago).
@@ -1372,7 +1381,14 @@ function BudgetItemForm({ data, rate, item, defaultCategoryId, categoryColor, ad
   const [amount, setAmount] = useState(item?.amount?.toString() ?? "");
   const [currency, setCurrency] = useState<Currency>(item?.currency ?? "ARS");
   const [categoryId, setCategoryId] = useState(item?.categoryId ?? defaultCategoryId ?? "");
-  const [subcategoryId, setSubcategoryId] = useState(options.some((option) => option.id === item?.subcategoryId) ? item?.subcategoryId ?? "" : "");
+  // Al cargar algo nuevo se propone el tipo de lo último cargado en ese rubro (o en general), para ahorrar un toque.
+  const suggestedType = (rubro: string) => {
+    const typed = (data.budgetItems ?? []).filter((entry) => options.some((option) => option.id === entry.subcategoryId));
+    return (typed.filter((entry) => entry.categoryId === rubro).at(-1) ?? typed.at(-1))?.subcategoryId ?? "";
+  };
+  const [pickedType, setPickedType] = useState(options.some((option) => option.id === item?.subcategoryId) ? item?.subcategoryId ?? "" : "");
+  const suggested = !item && !pickedType && categoryId ? suggestedType(categoryId) : "";
+  const subcategoryId = pickedType || suggested;
   const [description, setDescription] = useState(item?.description ?? "");
   const [typeMissing, setTypeMissing] = useState(false);
   const [categoryMissing, setCategoryMissing] = useState(false);
@@ -1384,15 +1400,15 @@ function BudgetItemForm({ data, rate, item, defaultCategoryId, categoryColor, ad
     if (!subcategoryId) setTypeMissing(true);
     if (!categoryId || !subcategoryId || Number(amount) <= 0) return;
     save({ id: item?.id ?? uid("bitem"), categoryId, subcategoryId, description: description.trim(), amount: Number(amount), currency, rate: selectedRate, comparisonId: item?.comparisonId }, another);
-    // Para seguir cargando se conserva el tipo y la moneda; el resto cambia de una línea a otra.
-    if (another) { setAmount(""); setDescription(""); setCategoryId(defaultCategoryId ?? ""); }
+    // Para seguir cargando se conserva la moneda; el tipo se vuelve a proponer según el rubro.
+    if (another) { setAmount(""); setPickedType(""); setDescription(""); setCategoryId(defaultCategoryId ?? ""); }
   }}>
     <div className="area-main">
       <AmountField label="Monto que pensás gastar" currency={currency} setCurrency={setCurrency} amount={amount} setAmount={setAmount} />
       {currency === "USD" && <ConversionHint amount={amount} currency={currency} rate={selectedRate} />}
     </div>
     <RubroPicker categories={data.categories} value={categoryId} setValue={(value) => { setCategoryId(value); setCategoryMissing(false); }} colorFor={categoryColor} onNew={() => addNamedItem("category")} error={categoryMissing} />
-    <SubcategoryOptions options={options} value={subcategoryId} setValue={(value) => { setSubcategoryId(value); setTypeMissing(false); }} error={typeMissing} />
+    <SubcategoryOptions options={options} value={subcategoryId} setValue={(value) => { setPickedType(value); setTypeMissing(false); }} error={typeMissing && !subcategoryId} hint={suggested ? "Es el tipo de lo último que cargaste. Si no es, cambialo." : undefined} />
     <label className="area-extra"><span>Descripción (opcional)</span><input value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Ej: revoque y pintura del living" /></label>
     <div className="form-actions span-2">
       {remove && <button type="button" className="danger-button" onClick={remove}>Eliminar</button>}
