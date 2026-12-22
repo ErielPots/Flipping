@@ -4,7 +4,8 @@ import { groqApiKey, groqErrorMessage, missingKeyError } from "../groq";
 // Asistente de carga: entiende lo que escribe el usuario y propone acciones
 // (la app las muestra y las aplica solo si el usuario confirma).
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
-const DEFAULT_MODEL = "openai/gpt-oss-120b";
+// Se prueban en orden: si uno está bloqueado, retirado o sin cupo, sigue con el próximo.
+const MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"];
 
 type ChatMessage = { role: "user" | "assistant"; content: string };
 
@@ -104,9 +105,13 @@ async function callGroq(apiKey: string, body: Record<string, unknown>, retry = t
   return response;
 }
 
+const modelUnavailable = (status: number, detail: string) =>
+  [403, 404, 429].includes(status) || status >= 500 || (status === 400 && detail.includes("model_decommissioned"));
+
 export async function POST(request: Request) {
   const apiKey = groqApiKey();
-  const model = (env as unknown as { GROQ_MODEL?: string }).GROQ_MODEL || DEFAULT_MODEL;
+  const customModel = (env as unknown as { GROQ_MODEL?: string }).GROQ_MODEL?.trim();
+  const models = [...new Set([...(customModel ? [customModel] : []), ...MODELS])];
   if (!apiKey) {
     return Response.json({ error: missingKeyError }, { status: 500 });
   }
@@ -119,16 +124,23 @@ export async function POST(request: Request) {
     if (!history.length) return Response.json({ error: "No hay mensaje." }, { status: 400 });
 
     const body = {
-      model,
       temperature: 0,
       messages: [{ role: "system", content: systemPrompt(context, recentActions) }, ...history],
       tools: [responderTool],
       tool_choice: { type: "function", function: { name: "responder" } },
     };
-    let response = await callGroq(apiKey, body);
-    // Si el modelo contestó sin usar la herramienta, reintenta una vez dejándolo elegir.
-    if (response.status === 400 && (await response.clone().text()).includes("tool_use_failed")) {
-      response = await callGroq(apiKey, { ...body, tool_choice: "auto" });
+    const ask = async (model: string) => {
+      const response = await callGroq(apiKey, { ...body, model });
+      // Si el modelo contestó sin usar la herramienta, reintenta una vez dejándolo elegir.
+      if (response.status === 400 && (await response.clone().text()).includes("tool_use_failed")) {
+        return callGroq(apiKey, { ...body, model, tool_choice: "auto" });
+      }
+      return response;
+    };
+    let response = await ask(models[0]);
+    for (const model of models.slice(1)) {
+      if (response.ok || !modelUnavailable(response.status, await response.clone().text())) break;
+      response = await ask(model);
     }
     if (!response.ok) {
       const detail = await response.text();
