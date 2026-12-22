@@ -5,7 +5,7 @@ import { groqApiKey, groqErrorMessage, missingKeyError } from "../groq";
 // (la app las muestra y las aplica solo si el usuario confirma).
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 // Se prueban en orden: si uno está bloqueado, retirado o sin cupo, sigue con el próximo.
-const MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b"];
+const MODELS = ["openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.6-27b"];
 
 type ChatMessage = { role: "user" | "assistant"; content: string };
 
@@ -19,49 +19,28 @@ const ACTION_TYPES = [
   "agregar_inversor",
 ];
 
-const responderTool = {
-  type: "function",
-  function: {
-    name: "responder",
-    description: "Responde al usuario y, si corresponde, propone acciones para cargar en la app. Si falta un dato necesario, no propongas acciones: preguntalo en el mensaje.",
-    parameters: {
-      type: "object",
-      properties: {
-        mensaje: { type: "string", description: "Respuesta breve en español rioplatense para mostrarle al usuario." },
-        acciones: {
-          type: "array",
-          description: "Acciones a proponer. Puede estar vacía.",
-          items: {
-            type: "object",
-            properties: {
-              tipo: { type: "string", enum: ACTION_TYPES },
-              rubro: { type: "string", description: "Nombre del rubro/categoría (agregar_presupuesto). Usá uno existente si coincide." },
-              tipo_gasto: { type: "string", enum: ["mano_de_obra", "materiales", "mano_de_obra_y_materiales", "adicionales"], description: "Obligatorio en agregar_presupuesto. mano_de_obra_y_materiales es un solo monto que incluye las dos cosas." },
-              descripcion: { type: "string" },
-              monto: { type: "number", description: "Monto numérico sin separadores. En registrar_pago, omitilo para pagar todo lo que falta." },
-              moneda: { type: "string", enum: ["ARS", "USD"] },
-              linea_id: { type: "string", description: "id exacto de la línea del presupuesto (registrar_pago). Elegilo de la lista del contexto." },
-              fecha: { type: "string", description: "Fecha en formato AAAA-MM-DD." },
-              nota: { type: "string" },
-              comisiones_pct: { type: "number", description: "Porcentaje de comisiones de la compra (actualizar_propiedad)." },
-              nombre: { type: "string", description: "Nombre del inversor (agregar_inversor)." },
-              ganancia: { type: "number", description: "Ganancia acordada para el inversor (agregar_inversor)." },
-              moneda_ganancia: { type: "string", enum: ["ARS", "USD"] },
-            },
-            required: ["tipo"],
-          },
-        },
-      },
-      required: ["mensaje", "acciones"],
-    },
-  },
-};
+// El formato se pide en el texto y no como "tool": Groq valida las tools y contesta 400
+// si el modelo se desvía apenas (por ejemplo, un null en un campo opcional).
+const responseFormat = `Formato de la respuesta: SOLO un objeto JSON, sin texto antes ni después, con esta forma:
+{"mensaje": "texto para el usuario", "acciones": []}
+"acciones" es la lista de acciones a proponer (vacía si no hay ninguna o si falta un dato). Cada acción lleva "tipo" y solo los campos que correspondan; los que no uses, no los pongas:
+- "tipo": ${ACTION_TYPES.map((type) => `"${type}"`).join(" | ")}
+- "rubro": nombre del rubro (agregar_presupuesto); usá uno existente si coincide
+- "tipo_gasto": "mano_de_obra" | "materiales" | "mano_de_obra_y_materiales" | "adicionales" (obligatorio en agregar_presupuesto)
+- "descripcion", "nota": texto
+- "monto": número sin separadores (en registrar_pago, no lo pongas para pagar todo lo que falta)
+- "moneda": "ARS" | "USD"
+- "linea_id": id exacto de la línea del presupuesto (registrar_pago)
+- "fecha": "AAAA-MM-DD"
+- "comisiones_pct": número (actualizar_propiedad)
+- "nombre": nombre del inversor; "ganancia": número; "moneda_ganancia": "ARS" | "USD" (agregar_inversor)
+Ejemplo: {"mensaje": "Dale, ¿lo cargo?", "acciones": [{"tipo": "agregar_presupuesto", "rubro": "Plomería", "tipo_gasto": "materiales", "monto": 500000, "moneda": "ARS"}]}`;
 
 const systemPrompt = (context: unknown, recentActions: unknown) => `Sos el asistente de "Control de Obra", una app para seguir la remodelación de una casa (Argentina).
-Tu trabajo es entender lo que pide el usuario y proponer acciones con la herramienta "responder". La app le pide confirmación antes de guardar, así que proponé las acciones directamente cuando tengas los datos.
+Tu trabajo es entender lo que pide el usuario y proponer acciones. La app le pide confirmación antes de guardar, así que proponé las acciones directamente cuando tengas los datos.
 
 Reglas del mensaje:
-- Respondé siempre con la herramienta "responder", en español rioplatense, cálido y muy breve.
+- El "mensaje" va en español rioplatense, cálido y muy breve.
 - Cuando propongas acciones, el mensaje es UNA frase corta y amable (máximo 8 palabras) que NO repite montos, rubros, tipos ni fechas: la app ya muestra el detalle en una tarjeta debajo. Ejemplos: "¡Perfecto! Revisalo y confirmá.", "Dale, ¿lo cargo?", "Anotado, confirmá abajo.", "¡Buenísimo! ¿Lo guardo?". Variá las frases y no empieces con "Listo" (suena a que ya se guardó).
 - Nada se guarda hasta que el usuario toca "Confirmar": nunca digas que algo "se registró" o "se cargó". No menciones ids internos ni la palabra "línea".
 - Si tenés que preguntar algo, hacé una sola pregunta concreta y ofrecé las opciones (por ejemplo: "¿Es para Sanitarios del baño (faltan $ 1.300.000) o para Instalación baño y cocina (faltan $ 1.400.000)?").
@@ -85,7 +64,9 @@ Contexto actual de la app (JSON):
 ${JSON.stringify(context)}
 
 Acciones que propusiste hace poco y qué pasó con cada una (no vuelvas a proponer las que ya se cargaron):
-${JSON.stringify(recentActions ?? [])}`;
+${JSON.stringify(recentActions ?? [])}
+
+${responseFormat}`;
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -105,8 +86,35 @@ async function callGroq(apiKey: string, body: Record<string, unknown>, retry = t
   return response;
 }
 
-const modelUnavailable = (status: number, detail: string) =>
-  [403, 404, 429].includes(status) || status >= 500 || (status === 400 && detail.includes("model_decommissioned"));
+type Answer = { mensaje?: unknown; acciones?: unknown };
+
+// Saca el JSON de la respuesta aunque venga con texto, comillas de código o razonamiento alrededor.
+function parseAnswer(text: string): Answer | null {
+  const clean = text.replace(/<think>[\s\S]*?<\/think>/g, "");
+  const start = clean.indexOf("{");
+  const end = clean.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
+  try {
+    let value = JSON.parse(clean.slice(start, end + 1)) as Answer & { arguments?: unknown };
+    // A veces lo envuelve como si llamara a una función: {"name": ..., "arguments": {...}}.
+    if (value.arguments) value = (typeof value.arguments === "string" ? JSON.parse(value.arguments) : value.arguments) as Answer;
+    return typeof value.mensaje === "string" || Array.isArray(value.acciones) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+const NUMBER_FIELDS = ["monto", "comisiones_pct", "ganancia"];
+
+// Deja solo acciones conocidas, sin campos vacíos y con los números como números.
+function cleanActions(value: unknown) {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((action): action is Record<string, unknown> => Boolean(action) && typeof action === "object" && ACTION_TYPES.includes(String((action as Record<string, unknown>).tipo)))
+    .map((action) => Object.fromEntries(Object.entries(action)
+      .filter(([, field]) => field !== null && field !== "")
+      .map(([key, field]) => [key, NUMBER_FIELDS.includes(key) ? Number(field) : field])));
+}
 
 export async function POST(request: Request) {
   const apiKey = groqApiKey();
@@ -126,37 +134,36 @@ export async function POST(request: Request) {
     const body = {
       temperature: 0,
       messages: [{ role: "system", content: systemPrompt(context, recentActions) }, ...history],
-      tools: [responderTool],
-      tool_choice: { type: "function", function: { name: "responder" } },
     };
-    const ask = async (model: string) => {
-      const response = await callGroq(apiKey, { ...body, model });
-      // Si el modelo contestó sin usar la herramienta, reintenta una vez dejándolo elegir.
-      if (response.status === 400 && (await response.clone().text()).includes("tool_use_failed")) {
-        return callGroq(apiKey, { ...body, model, tool_choice: "auto" });
+    let failure: { status: number; detail: string } | null = null;
+    let looseText = "";
+    for (const model of models) {
+      // Primero en modo JSON; si Groq lo rechaza, el pedido más simple posible.
+      for (const format of [{ response_format: { type: "json_object" } }, {}]) {
+        const response = await callGroq(apiKey, { ...body, model, ...format }, !failure);
+        let text = "";
+        if (response.ok) {
+          const result = (await response.json()) as { choices?: Array<{ message?: { content?: string | null } }> };
+          text = result.choices?.[0]?.message?.content ?? "";
+        } else {
+          const detail = await response.text();
+          failure ??= { status: response.status, detail };
+          if (response.status === 401) return Response.json({ error: groqErrorMessage(401, detail) }, { status: 502 });
+          if (response.status !== 400) break;
+          // Cuando el 400 es por el formato, Groq igual manda lo que había escrito el modelo.
+          try {
+            text = String((JSON.parse(detail) as { error?: { failed_generation?: string } }).error?.failed_generation ?? "");
+          } catch { /* Sin detalle: prueba de otra forma. */ }
+        }
+        const answer = parseAnswer(text);
+        if (answer) return Response.json({ reply: typeof answer.mensaje === "string" ? answer.mensaje : "", actions: cleanActions(answer.acciones) });
+        // Contestó algo suelto, sin JSON: se guarda por si ningún intento sale mejor.
+        if (response.ok && !text.includes("{")) looseText ||= text.replace(/<think>[\s\S]*?<\/think>/g, "").trim();
       }
-      return response;
-    };
-    let response = await ask(models[0]);
-    for (const model of models.slice(1)) {
-      if (response.ok || !modelUnavailable(response.status, await response.clone().text())) break;
-      response = await ask(model);
+      if (looseText) break;
     }
-    if (!response.ok) {
-      const detail = await response.text();
-      return Response.json({ error: groqErrorMessage(response.status, detail), detail: detail.slice(0, 500) }, { status: 502 });
-    }
-
-    const result = (await response.json()) as {
-      choices?: Array<{ message?: { content?: string | null; tool_calls?: Array<{ function?: { arguments?: string } }> } }>;
-    };
-    const message = result.choices?.[0]?.message;
-    const rawArguments = message?.tool_calls?.[0]?.function?.arguments;
-    if (!rawArguments) return Response.json({ reply: message?.content || "No te entendí, ¿me lo decís de otra forma?", actions: [] });
-
-    const parsed = JSON.parse(rawArguments) as { mensaje?: string; acciones?: Array<{ tipo?: string }> };
-    const actions = (parsed.acciones ?? []).filter((action) => action && ACTION_TYPES.includes(action.tipo ?? ""));
-    return Response.json({ reply: parsed.mensaje ?? "", actions });
+    if (failure && !looseText) return Response.json({ error: groqErrorMessage(failure.status, failure.detail), detail: failure.detail.slice(0, 500) }, { status: 502 });
+    return Response.json({ reply: looseText || "No te entendí, ¿me lo decís de otra forma?", actions: [] });
   } catch (error) {
     return Response.json(
       { error: error instanceof Error ? error.message : "No se pudo consultar al asistente." },
