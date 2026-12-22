@@ -1,7 +1,11 @@
 import { env } from "cloudflare:workers";
 
-// Al pegar la clave se pueden colar espacios, saltos de línea o comillas, y con eso Groq la rechaza.
-export const groqApiKey = () => ((env as unknown as { GROQ_API_KEY?: string }).GROQ_API_KEY ?? "").trim().replace(/^["']|["']$/g, "");
+// Al pegar la clave en PowerShell se pueden colar espacios, comillas o caracteres invisibles (el
+// propio Ctrl+V queda como \x16), y con eso Groq contesta un 400 vacío. Se usa solo la clave.
+export function groqApiKey() {
+  const raw = (env as unknown as { GROQ_API_KEY?: string }).GROQ_API_KEY ?? "";
+  return /gsk_[A-Za-z0-9]+/.exec(raw)?.[0] ?? raw.replace(/[^A-Za-z0-9_-]/g, "");
+}
 
 export const missingKeyError = "Al asistente le falta la clave de Groq (GROQ_API_KEY) en Cloudflare.";
 
